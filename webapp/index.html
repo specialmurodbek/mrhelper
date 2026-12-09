@@ -1,0 +1,38 @@
+<!doctype html><html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRHELPER</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#090812;--panel:#171426;--muted:#aaa4bc;--purple:#9565ff;--line:#302744}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#30205c 0,transparent 38%),var(--bg);color:#fff;font:15px system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:20px 16px 40px}.hero{padding:22px;border:1px solid var(--line);border-radius:24px;background:linear-gradient(135deg,#251843,#151222)}
+h1{margin:0;font-size:28px;letter-spacing:1px}.muted{color:var(--muted)}.tag{color:#cbb6ff;font-size:12px;margin-top:5px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:18px 0}.tile,.panel{background:var(--panel);border:1px solid var(--line);border-radius:17px;padding:16px}
+.tile{cursor:pointer;text-align:left;color:white;font-size:15px}.tile span{display:block;font-size:23px;margin-bottom:8px}
+.panel{margin-top:12px}.row{display:flex;gap:8px;margin-top:12px}input,select{min-width:0;flex:1;background:#0e0b18;color:white;border:1px solid var(--line);padding:13px;border-radius:12px}
+button{background:var(--purple);color:white;border:0;border-radius:12px;padding:12px 15px;font-weight:650;cursor:pointer}.secondary{background:#29223b}.item{display:flex;align-items:center;gap:9px;padding:10px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}.item button{padding:7px 10px}.hidden{display:none}.stat{display:flex;gap:10px}.stat div{flex:1}
+</style></head><body><main>
+<section class="hero"><div class="tag">UZNEXT LIFE MINI</div><h1>MRHELPER ✦</h1><p class="muted">Hayotingizni tartibga soluvchi shaxsiy yordamchi.</p><div class="stat"><div><b id="taskCount">0</b><small class="muted"> Vazifa</small></div><div><b id="doneCount">0</b><small class="muted"> Bajarildi</small></div></div></section>
+<section class="grid">
+<button class="tile" onclick="show('tasks')"><span>📋</span>Vazifalar</button><button class="tile" onclick="show('habits')"><span>🔥</span>Odatlar</button>
+<button class="tile" onclick="show('goals')"><span>🎯</span>Maqsadlar</button><button class="tile" onclick="show('finance')"><span>💰</span>Moliya</button>
+<button class="tile" onclick="show('study')"><span>📚</span>Study Center</button><button class="tile" onclick="show('apps')"><span>📱</span>Ilovalarim</button>
+</section>
+<section id="tasks" class="panel"><h3>📋 Vazifalar</h3><div class="row"><input id="taskInput" placeholder="Yangi vazifa..."><button onclick="add('tasks','taskInput')">Qo‘shish</button></div><div id="tasksList"></div></section>
+<section id="habits" class="panel hidden"><h3>🔥 Odatlar</h3><div class="row"><input id="habitInput" placeholder="Masalan: 20 daqiqa kitob"><button onclick="add('habits','habitInput')">Qo‘shish</button></div><div id="habitsList"></div></section>
+<section id="goals" class="panel hidden"><h3>🎯 Maqsadlar</h3><div class="row"><input id="goalInput" placeholder="Maqsadingiz..."><button onclick="add('goals','goalInput')">Qo‘shish</button></div><div id="goalsList"></div></section>
+<section id="finance" class="panel hidden"><h3>💰 Moliya</h3><div class="row"><select id="kind"><option value="in">Kirim</option><option value="out">Chiqim</option></select><input id="amount" type="number" placeholder="Summa"></div><div class="row"><input id="note" placeholder="Izoh"><button onclick="finance()">Saqlash</button></div><p id="balance" class="muted"></p><div id="financeList"></div></section>
+<section id="study" class="panel hidden"><h3>📚 Study Center</h3><p>Bugungi maqsad: 5 ta inglizcha so‘z o‘rganish.</p><p class="muted">Keyingi versiyada lug‘at, testlar va IELTS mashqlari qo‘shiladi.</p></section>
+<section id="apps" class="panel hidden"><h3>📱 Murodbek Apps</h3><p>Ilovalar havolalari keyingi sozlash bosqichida qo‘shiladi.</p></section>
+<p class="muted" style="text-align:center;font-size:12px;margin-top:24px">MRHELPER • UZNEXT LIFE Mini</p>
+</main>
+<script>
+const tg=window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const initData=tg?.initData||"";
+async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},body:body?JSON.stringify(body):undefined});if(!r.ok)throw new Error((await r.json()).error||'Xatolik');return r.json()}
+function show(id){document.querySelectorAll('main>.panel').forEach(x=>x.classList.add('hidden'));document.getElementById(id).classList.remove('hidden');}
+async function add(type,input){const el=document.getElementById(input),title=el.value.trim();if(!title)return;try{await api('/api/item',{type,title});el.value='';await load()}catch(e){alert(e.message)}}
+async function finance(){try{await api('/api/finance',{kind:document.getElementById('kind').value,amount:document.getElementById('amount').value,note:document.getElementById('note').value});document.getElementById('amount').value='';document.getElementById('note').value='';await load()}catch(e){alert(e.message)}}
+async function toggle(id){try{await api('/api/task/toggle',{id});await load()}catch(e){alert(e.message)}}
+function render(id,items,type){const el=document.getElementById(id);el.innerHTML='';items.forEach(x=>{const d=document.createElement('div');d.className='item';if(type==='tasks'){const b=document.createElement('button');b.className='secondary';b.textContent=x.done?'↩':'✓';b.onclick=()=>toggle(x.id);d.append(b)}const s=document.createElement('span');s.textContent=x.title||((x.kind==='in'?'+':'−')+' '+x.amount+' so‘m '+(x.note||''));d.append(s);el.append(d)})}
+async function load(){try{const d=await api('/api/data');render('tasksList',d.tasks,'tasks');render('habitsList',d.habits);render('goalsList',d.goals);render('financeList',d.finance);document.getElementById('taskCount').textContent=d.tasks.length;document.getElementById('doneCount').textContent=d.tasks.filter(x=>x.done).length;const bal=d.finance.reduce((s,x)=>s+(x.kind==='in'?1:-1)*x.amount,0);document.getElementById('balance').textContent='Balans: '+bal.toLocaleString('uz-UZ')+' so‘m'}catch(e){document.querySelectorAll('.panel').forEach(x=>x.insertAdjacentHTML('beforeend','<p class="muted">Mini App ma’lumotlari uchun botni Telegram ichidan oching.</p>'))}}
+load();
+</script></body></html>
