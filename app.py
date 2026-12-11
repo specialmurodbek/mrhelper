@@ -1,28 +1,35 @@
-import os, json, hmac, hashlib, sqlite3, time
+import os, json, hmac, hashlib, sqlite3, time, secrets, string
 from urllib.parse import parse_qsl
 from flask import Flask, request, jsonify, send_from_directory
 import requests
 
 app = Flask(__name__, static_folder="webapp", static_url_path="")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+BOT_USERNAME = os.environ.get("BOT_USERNAME", "").lstrip("@")
 ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
-DB = os.environ.get("DB_PATH", "mrhelper.db")
-API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+DB = os.environ.get("DB_PATH", "uznext.db")
+API = f"https://api.telegram.org/bot{BOT_TOKEN}" if BOT_TOKEN else ""
 
 def db():
-    con = sqlite3.connect(DB)
-    con.row_factory = sqlite3.Row
-    return con
+    c = sqlite3.connect(DB, timeout=20)
+    c.row_factory = sqlite3.Row
+    return c
 
 def init_db():
     with db() as c:
+        # Keep the original MRHELPER tables intact for compatibility.
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT, username TEXT, created INTEGER);
         CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, done INTEGER DEFAULT 0, created INTEGER);
         CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, created INTEGER);
         CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, created INTEGER);
         CREATE TABLE IF NOT EXISTS finance(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, amount REAL, note TEXT, created INTEGER);
+        CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY, coins INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS transactions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, kind TEXT NOT NULL, description TEXT, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY, reward INTEGER NOT NULL, usage_limit INTEGER NOT NULL, expires INTEGER NOT NULL, created_by INTEGER NOT NULL, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, user_id INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE(code,user_id));
+        CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL, invitee_id INTEGER NOT NULL UNIQUE, created INTEGER NOT NULL);
         """)
 init_db()
 
@@ -35,11 +42,10 @@ def tg(method, data):
         return {}
 
 def main_keyboard():
-    return {"keyboard":[[{"text":"📋 Vazifalar"},{"text":"📅 Kunlik reja"}],
-        [{"text":"🎯 Maqsadlar"},{"text":"🔥 Odatlar"}],
-        [{"text":"💰 Moliya"},{"text":"📚 Study Center"}],
-        [{"text":"🤖 Life AI"},{"text":"📱 Ilovalarim"}],
-        [{"text":"👤 Profil"}]],"resize_keyboard":True}
+    return {"keyboard":[[{"text":"📋 Vazifalar"},{"text":"💰 Moliya"}],
+        [{"text":"📅 Reja"},{"text":"📚 Study Center"}],
+        [{"text":"🤖 UZNEXT AI"},{"text":"👤 Profil"}]],
+        "resize_keyboard":True}
 
 def send(chat_id, text, markup=None):
     payload={"chat_id":chat_id,"text":text}
@@ -47,56 +53,49 @@ def send(chat_id, text, markup=None):
     tg("sendMessage",payload)
 
 def handle_message(m):
-    chat=m.get("chat",{}).get("id")
-    user=m.get("from",{})
-    uid=user.get("id")
+    chat=m.get("chat",{}).get("id"); user=m.get("from",{}); uid=user.get("id")
     if not chat or not uid: return
     name=user.get("first_name","Do‘st")
-    with db() as c:
-        c.execute("INSERT OR REPLACE INTO users(id,name,username,created) VALUES(?,?,?,COALESCE((SELECT created FROM users WHERE id=?),?))",
-                  (uid,name,user.get("username"),uid,int(time.time())))
     text=(m.get("text") or "").strip()
+    with db() as c:
+        c.execute("INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)",
+                  (uid,name,user.get("username"),int(time.time())))
+        c.execute("UPDATE users SET name=?,username=? WHERE id=?",(name,user.get("username"),uid))
     if text.startswith("/start"):
-        send(chat, f"Assalomu alaykum, {name}! 👋\n\nMRHELPER — UZNEXT LIFE'ning sodda Telegram yordamchisi.\nVazifalar, maqsadlar, odatlar va kundalik rejalaringizni boshqaring.", main_keyboard())
+        parts=text.split(maxsplit=1)
+        if len(parts)>1 and parts[1].startswith("ref_"):
+            try:
+                inviter=int(parts[1][4:])
+                if inviter != uid:
+                    with db() as c:
+                        c.execute("INSERT OR IGNORE INTO referrals(inviter_id,invitee_id,created) VALUES(?,?,?)",(inviter,uid,int(time.time())))
+            except ValueError: pass
+        send(chat,f"Assalomu alaykum, {name}!\n\nUZNEXT — kundalik ishlaringiz, vazifalaringiz va moliyangizni bir joyda boshqarish platformasi.\nMini App'ni ochib boshlang.",main_keyboard())
     elif text in ("/help","❓ Yordam"):
-        send(chat,"Buyruqlar: /start — bosh menyu\nVazifalar — vazifalarni boshqarish\nMini App — pastdagi Web App tugmasi.")
+        send(chat,"Buyruqlar: /start — bosh menyu\n📋 Vazifalar — vazifalaringiz\n💰 Moliya — balans\nMini App — ilovaning asosiy oynasi.")
     elif text == "📋 Vazifalar":
-        with db() as c: rows=c.execute("SELECT id,title,done FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 10",(uid,)).fetchall()
-        body="\n".join([f"{'✅' if x['done'] else '▫️'} {x['title']}" for x in rows]) or "Hozircha vazifalar yo‘q."
-        send(chat,"📋 Vazifalaringiz:\n"+body+"\n\nYangi vazifa qo‘shish uchun Mini App'ni oching.")
-    elif text == "🎯 Maqsadlar":
-        with db() as c: rows=c.execute("SELECT title FROM goals WHERE user_id=? ORDER BY id DESC LIMIT 10",(uid,)).fetchall()
-        send(chat,"🎯 Maqsadlar:\n"+("\n".join("• "+x["title"] for x in rows) or "Hozircha maqsad yo‘q.")+"\nMini App orqali qo‘shishingiz mumkin.")
-    elif text == "🔥 Odatlar":
-        with db() as c: rows=c.execute("SELECT title FROM habits WHERE user_id=? ORDER BY id DESC LIMIT 10",(uid,)).fetchall()
-        send(chat,"🔥 Odatlar:\n"+("\n".join("• "+x["title"] for x in rows) or "Hozircha odat yo‘q.")+"\nMini App orqali qo‘shishingiz mumkin.")
+        with db() as c:
+            rows=c.execute("SELECT title,done FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 10",(uid,)).fetchall()
+        body="\n".join([f"{'✓' if x['done'] else '•'} {x['title']}" for x in rows]) or "Hozircha vazifa yo‘q."
+        send(chat,"Vazifalaringiz:\n"+body+"\n\nYangi vazifa qo‘shish uchun Mini App'ni oching.")
     elif text == "💰 Moliya":
         with db() as c:
             total=c.execute("SELECT COALESCE(SUM(CASE WHEN kind='in' THEN amount ELSE -amount END),0) v FROM finance WHERE user_id=?",(uid,)).fetchone()["v"]
-        send(chat,f"💰 Hisoblangan balans: {total:,.0f} so‘m\nYozuvlarni Mini App orqali kiriting.")
-    elif text == "📅 Kunlik reja":
-        send(chat,"📅 Kunlik reja\nBugungi rejangizni Mini App ichidagi Vazifalar bo‘limida tuzing.")
+        send(chat,f"Hisoblangan balans: {total:,.0f} so‘m\nYozuvlarni Mini App orqali kiriting.")
+    elif text == "📅 Reja":
+        send(chat,"Kunlik rejangizni UZNEXT Mini App ichidagi Vazifalar bo‘limida boshqaring.")
     elif text == "📚 Study Center":
-        send(chat,"📚 Study Center\nIngliz tili: har kuni 5 ta yangi so‘z o‘rganing.\nMini App'ning keyingi yangilanishida testlar qo‘shiladi.")
-    elif text == "🤖 Life AI":
-        send(chat,"🤖 Life AI hozircha tayyorlanmoqda. AI funksiyasini ulash uchun keyin Gemini API kalitini Render'ga qo‘shamiz.")
-    elif text == "📱 Ilovalarim":
-        send(chat,"📱 Murodbek Apps\n• Murodbek School\n• Kimyouz\n• UZNEXT LIFE\n\nIlova havolalarini admin sozlamasidan qo‘shamiz.")
+        send(chat,"Study Center — o‘qish va bilimlarni rivojlantirish bo‘limi. Yangi darslar bosqichma-bosqich qo‘shiladi.")
+    elif text == "🤖 UZNEXT AI":
+        send(chat,"UZNEXT AI bo‘limi tayyorlanmoqda. AI xizmatini yoqish uchun keyinchalik API kaliti ulanadi.")
     elif text == "👤 Profil":
         with db() as c:
             n=c.execute("SELECT COUNT(*) n FROM tasks WHERE user_id=?",(uid,)).fetchone()["n"]
             done=c.execute("SELECT COUNT(*) n FROM tasks WHERE user_id=? AND done=1",(uid,)).fetchone()["n"]
-        send(chat,f"👤 {name}\nID: {uid}\nVazifalar: {n}\nBajarilgan: {done}")
+            coins=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
+        send(chat,f"{name}\nID: {uid}\nVazifalar: {n}\nBajarilgan: {done}\nMR Coins: {coins['coins'] if coins else 0}")
     else:
-        send(chat,"Xabaringiz qabul qilindi. Menyudan bo‘lim tanlang yoki Mini App'ni oching.",main_keyboard())
-
-@app.get("/")
-def index():
-    return send_from_directory("webapp","index.html")
-
-@app.get("/health")
-def health():
-    return {"ok":True,"service":"MRHELPER"}
+        send(chat,"Xabaringiz qabul qilindi. Menyudan bo‘lim tanlang yoki UZNEXT Mini App'ni oching.",main_keyboard())
 
 def verify_init_data(init_data):
     if not BOT_TOKEN or not init_data: return None
@@ -113,55 +112,119 @@ def verify_init_data(init_data):
     except Exception: return None
 
 def current_user():
-    data=request.headers.get("X-Telegram-Init-Data") or request.json.get("initData","") if request.is_json else request.headers.get("X-Telegram-Init-Data","")
+    data=request.headers.get("X-Telegram-Init-Data","")
+    if not data and request.is_json:
+        data=(request.get_json(silent=True) or {}).get("initData","")
     return verify_init_data(data)
 
 @app.before_request
 def protect_api():
     if request.path.startswith("/api/") and request.path not in ("/api/health",):
         u=current_user()
-        if not u:
-            return jsonify({"error":"Telegram Mini App orqali oching"}),401
+        if not u: return jsonify({"error":"Ilovani Telegram ichidan oching."}),401
         request.telegram_user=u
         uid=int(u["id"])
         with db() as c:
             c.execute("INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)",
                       (uid,u.get("first_name","User"),u.get("username"),int(time.time())))
+            c.execute("INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)",(uid,))
+
+@app.get("/")
+def index(): return send_from_directory("webapp","index.html")
+@app.get("/health")
+def health(): return {"ok":True,"service":"UZNEXT"}
+@app.get("/api/health")
+def api_health(): return {"ok":True}
 
 @app.get("/api/data")
 def data():
     uid=int(request.telegram_user["id"])
     with db() as c:
-        def all_rows(table):
-            return [dict(x) for x in c.execute(f"SELECT * FROM {table} WHERE user_id=? ORDER BY id DESC",(uid,)).fetchall()]
-        tasks=all_rows("tasks"); habits=all_rows("habits"); goals=all_rows("goals"); finance=all_rows("finance")
-    return jsonify({"tasks":tasks,"habits":habits,"goals":goals,"finance":finance})
+        tasks=[dict(x) for x in c.execute("SELECT * FROM tasks WHERE user_id=? ORDER BY id DESC",(uid,))]
+        finance=[dict(x) for x in c.execute("SELECT * FROM finance WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,))]
+        wallet=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
+        tx=[dict(x) for x in c.execute("SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,))]
+    return jsonify({"tasks":tasks,"finance":finance,"coins":wallet["coins"] if wallet else 0,"transactions":tx})
 
-@app.post("/api/item")
-def add_item():
-    uid=int(request.telegram_user["id"]); d=request.json or {}
-    typ=d.get("type"); title=str(d.get("title","")).strip()
-    if typ not in ("tasks","habits","goals") or not title or len(title)>180: return jsonify({"error":"Ma’lumot noto‘g‘ri"}),400
-    with db() as c: c.execute(f"INSERT INTO {typ}(user_id,title,created) VALUES(?,?,?)",(uid,title,int(time.time())))
+@app.post("/api/task")
+def add_task():
+    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}
+    title=str(d.get("title","")).strip()
+    if not title or len(title)>180: return jsonify({"error":"Vazifa nomi noto‘g‘ri"}),400
+    with db() as c: c.execute("INSERT INTO tasks(user_id,title,done,created) VALUES(?,?,0,?)",(uid,title,int(time.time())))
     return jsonify({"ok":True})
 
 @app.post("/api/task/toggle")
 def toggle_task():
-    uid=int(request.telegram_user["id"]); d=request.json or {}
+    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}; task_id=int(d.get("id",0))
     with db() as c:
-        c.execute("UPDATE tasks SET done=CASE WHEN done=0 THEN 1 ELSE 0 END WHERE id=? AND user_id=?",(int(d.get("id",0)),uid))
-    return jsonify({"ok":True})
+        row=c.execute("SELECT done FROM tasks WHERE id=? AND user_id=?",(task_id,uid)).fetchone()
+        if not row: return jsonify({"error":"Vazifa topilmadi"}),404
+        new_done=0 if row["done"] else 1
+        c.execute("UPDATE tasks SET done=? WHERE id=? AND user_id=?",(new_done,task_id,uid))
+        if new_done:
+            c.execute("UPDATE wallets SET coins=coins+5 WHERE user_id=?",(uid,))
+            c.execute("INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)",(uid,5,"task","Vazifa bajarildi",int(time.time())))
+    return jsonify({"ok":True,"done":bool(new_done)})
 
 @app.post("/api/finance")
 def add_finance():
-    uid=int(request.telegram_user["id"]); d=request.json or {}
+    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}
     try: amount=float(d.get("amount",0))
-    except: return jsonify({"error":"Summa noto‘g‘ri"}),400
+    except (TypeError,ValueError): return jsonify({"error":"Summa noto‘g‘ri"}),400
     if amount<=0 or amount>100000000000: return jsonify({"error":"Summa noto‘g‘ri"}),400
     kind=d.get("kind")
     if kind not in ("in","out"): return jsonify({"error":"Tur noto‘g‘ri"}),400
     with db() as c: c.execute("INSERT INTO finance(user_id,kind,amount,note,created) VALUES(?,?,?,?,?)",(uid,kind,amount,str(d.get("note",""))[:150],int(time.time())))
     return jsonify({"ok":True})
+
+@app.post("/api/promo/redeem")
+def redeem_promo():
+    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}
+    code=str(d.get("code","")).strip().upper()
+    if len(code)!=4 or not code.isdigit(): return jsonify({"error":"4 xonali kod kiriting"}),400
+    now=int(time.time())
+    with db() as c:
+        promo=c.execute("SELECT * FROM promo_codes WHERE code=?",(code,)).fetchone()
+        if not promo: return jsonify({"error":"Promo-kod topilmadi"}),404
+        if promo["expires"]<now: return jsonify({"error":"Promo-kod muddati tugagan"}),400
+        used=c.execute("SELECT COUNT(*) n FROM promo_redemptions WHERE code=?",(code,)).fetchone()["n"]
+        if used>=promo["usage_limit"]: return jsonify({"error":"Promo-kod limiti tugagan"}),400
+        try:
+            c.execute("INSERT INTO promo_redemptions(code,user_id,created) VALUES(?,?,?)",(code,uid,now))
+        except sqlite3.IntegrityError:
+            return jsonify({"error":"Bu koddan avval foydalangansiz"}),409
+        # Correct transaction insert: 5 columns and 5 values.
+        c.execute("UPDATE wallets SET coins=coins+? WHERE user_id=?",(promo["reward"],uid))
+        c.execute("INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)",
+                  (uid,promo["reward"],"promo",f"Promo {code}",now))
+    return jsonify({"ok":True,"reward":promo["reward"]})
+
+@app.post("/api/admin/promo")
+def create_promo():
+    uid=int(request.telegram_user["id"])
+    if uid not in ADMIN_IDS: return jsonify({"error":"Ruxsat yo‘q"}),403
+    d=request.get_json(silent=True) or {}
+    code=str(d.get("code","")).strip()
+    try:
+        reward=int(d.get("reward",0)); limit=int(d.get("limit",1)); minutes=int(d.get("minutes",10))
+    except (TypeError,ValueError): return jsonify({"error":"Qiymatlar noto‘g‘ri"}),400
+    if not code: code="".join(secrets.choice(string.digits) for _ in range(4))
+    if len(code)!=4 or not code.isdigit() or not 1<=reward<=100000 or not 1<=limit<=100000 or not 1<=minutes<=1440:
+        return jsonify({"error":"Kod 4 raqamli, mukofot/limit/muddat esa ruxsat etilgan oraliqda bo‘lsin"}),400
+    now=int(time.time())
+    with db() as c:
+        try: c.execute("INSERT INTO promo_codes(code,reward,usage_limit,expires,created_by,created) VALUES(?,?,?,?,?,?)",
+                       (code,reward,limit,now+minutes*60,uid,now))
+        except sqlite3.IntegrityError: return jsonify({"error":"Bu kod allaqachon mavjud"}),409
+    return jsonify({"ok":True,"code":code,"reward":reward,"limit":limit,"expires_in_minutes":minutes})
+
+@app.get("/api/referral")
+def referral():
+    uid=int(request.telegram_user["id"])
+    with db() as c: count=c.execute("SELECT COUNT(*) n FROM referrals WHERE inviter_id=?",(uid,)).fetchone()["n"]
+    link=f"https://t.me/{BOT_USERNAME}?start=ref_{uid}" if BOT_USERNAME else ""
+    return jsonify({"count":count,"link":link,"note":"Takliflar hozircha qayd etiladi; mukofot shartlari keyingi bosqichda faollashtiriladi."})
 
 @app.post("/telegram/webhook")
 def webhook():
