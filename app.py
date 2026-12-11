@@ -8,7 +8,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 BOT_USERNAME = os.environ.get("BOT_USERNAME", "").lstrip("@")
 ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
-DB = os.environ.get("DB_PATH", "uznext.db")
+DB = os.environ.get("DB_PATH", "mrhelper.db")
 API = f"https://api.telegram.org/bot{BOT_TOKEN}" if BOT_TOKEN else ""
 
 def db():
@@ -30,6 +30,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY, reward INTEGER NOT NULL, usage_limit INTEGER NOT NULL, expires INTEGER NOT NULL, created_by INTEGER NOT NULL, created INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, user_id INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE(code,user_id));
         CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL, invitee_id INTEGER NOT NULL UNIQUE, created INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL, theme_id TEXT NOT NULL, purchased INTEGER NOT NULL, PRIMARY KEY(user_id,theme_id));
+        CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY, active_theme TEXT NOT NULL DEFAULT 'midnight');
         """)
 init_db()
 
@@ -162,9 +164,7 @@ def toggle_task():
         if not row: return jsonify({"error":"Vazifa topilmadi"}),404
         new_done=0 if row["done"] else 1
         c.execute("UPDATE tasks SET done=? WHERE id=? AND user_id=?",(new_done,task_id,uid))
-        if new_done:
-            c.execute("UPDATE wallets SET coins=coins+5 WHERE user_id=?",(uid,))
-            c.execute("INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)",(uid,5,"task","Vazifa bajarildi",int(time.time())))
+        # Completing a task does not award currency; MC is reserved for cosmetic purchases.
     return jsonify({"ok":True,"done":bool(new_done)})
 
 @app.post("/api/finance")
@@ -225,6 +225,51 @@ def referral():
     with db() as c: count=c.execute("SELECT COUNT(*) n FROM referrals WHERE inviter_id=?",(uid,)).fetchone()["n"]
     link=f"https://t.me/{BOT_USERNAME}?start=ref_{uid}" if BOT_USERNAME else ""
     return jsonify({"count":count,"link":link,"note":"Takliflar hozircha qayd etiladi; mukofot shartlari keyingi bosqichda faollashtiriladi."})
+
+THEMES = {
+    "midnight": {"name":"Midnight Purple", "price":0, "colors":["#090711","#8b5cf6","#c4b5fd"]},
+    "ocean": {"name":"Deep Ocean", "price":80, "colors":["#07131e","#0ea5e9","#7dd3fc"]},
+    "emerald": {"name":"Emerald Night", "price":120, "colors":["#071710","#10b981","#6ee7b7"]},
+    "sunset": {"name":"Royal Sunset", "price":150, "colors":["#1b0c18","#ec4899","#f9a8d4"]},
+    "gold": {"name":"Black Gold", "price":200, "colors":["#17130a","#d4a84f","#f5df9b"]}
+}
+
+@app.get("/api/studio")
+def studio_data():
+    uid=int(request.telegram_user["id"])
+    with db() as c:
+        c.execute("INSERT OR IGNORE INTO user_settings(user_id,active_theme) VALUES(?, 'midnight')",(uid,))
+        owned=[x["theme_id"] for x in c.execute("SELECT theme_id FROM user_themes WHERE user_id=?",(uid,)).fetchall()]
+        active=c.execute("SELECT active_theme FROM user_settings WHERE user_id=?",(uid,)).fetchone()["active_theme"]
+        wallet=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
+    owned=list(set(owned+['midnight']))
+    return jsonify({"themes":THEMES,"owned":owned,"active":active,"coins":wallet["coins"] if wallet else 0})
+
+@app.post("/api/studio/buy")
+def studio_buy():
+    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}; tid=str(d.get("theme_id",""))
+    if tid not in THEMES: return jsonify({"error":"Dizayn topilmadi"}),404
+    price=THEMES[tid]["price"]
+    with db() as c:
+        if c.execute("SELECT 1 FROM user_themes WHERE user_id=? AND theme_id=?",(uid,tid)).fetchone() or tid=="midnight":
+            return jsonify({"error":"Bu dizayn sizda bor"}),409
+        wallet=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
+        if not wallet or wallet["coins"]<price: return jsonify({"error":"MC yetarli emas"}),400
+        now=int(time.time())
+        c.execute("UPDATE wallets SET coins=coins-? WHERE user_id=?",(price,uid))
+        c.execute("INSERT INTO user_themes(user_id,theme_id,purchased) VALUES(?,?,?)",(uid,tid,now))
+        c.execute("INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)",(uid,-price,"cosmetic",f"{THEMES[tid]['name']} dizayni",now))
+    return jsonify({"ok":True,"coins":wallet["coins"]-price})
+
+@app.post("/api/studio/equip")
+def studio_equip():
+    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}; tid=str(d.get("theme_id",""))
+    if tid not in THEMES: return jsonify({"error":"Dizayn topilmadi"}),404
+    with db() as c:
+        if tid!="midnight" and not c.execute("SELECT 1 FROM user_themes WHERE user_id=? AND theme_id=?",(uid,tid)).fetchone():
+            return jsonify({"error":"Avval dizaynni sotib oling"}),403
+        c.execute("INSERT INTO user_settings(user_id,active_theme) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET active_theme=excluded.active_theme",(uid,tid))
+    return jsonify({"ok":True,"active":tid})
 
 @app.post("/telegram/webhook")
 def webhook():
