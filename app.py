@@ -1,283 +1,502 @@
 import os, json, hmac, hashlib, sqlite3, time, secrets, string
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlparse
 from flask import Flask, request, jsonify, send_from_directory
 import requests
 
-app = Flask(__name__, static_folder="webapp", static_url_path="")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-BOT_USERNAME = os.environ.get("BOT_USERNAME", "").lstrip("@")
-ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
-DB = os.environ.get("DB_PATH", "mrhelper.db")
-API = f"https://api.telegram.org/bot{BOT_TOKEN}" if BOT_TOKEN else ""
+app = Flask(__name__, static_folder='webapp', static_url_path='')
+BOT_TOKEN=os.environ.get('BOT_TOKEN','')
+BOT_USERNAME=os.environ.get('BOT_USERNAME','').lstrip('@')
+WEBAPP_URL=os.environ.get('WEBAPP_URL',os.environ.get('RENDER_EXTERNAL_URL','')).rstrip('/')
+ADMIN_IDS={int(x) for x in os.environ.get('ADMIN_IDS','').split(',') if x.strip().isdigit()}
+WEBHOOK_SECRET=os.environ.get('WEBHOOK_SECRET','')
+CRON_SECRET=os.environ.get('CRON_SECRET','')
+REQUIRED_CHANNELS=[x.strip() for x in os.environ.get('REQUIRED_CHANNELS','').split(',') if x.strip()]
+DB=os.environ.get('DB_PATH','mrhelper.db')
+API=f'https://api.telegram.org/bot{BOT_TOKEN}' if BOT_TOKEN else ''
+NOW=lambda:int(time.time())
 
 def db():
-    c = sqlite3.connect(DB, timeout=20)
-    c.row_factory = sqlite3.Row
+    c=sqlite3.connect(DB,timeout=25)
+    c.row_factory=sqlite3.Row
+    c.execute('PRAGMA foreign_keys=ON')
     return c
 
+def tg(method,data):
+    if not BOT_TOKEN:return {}
+    try:
+        r=requests.post(f'{API}/{method}',json=data,timeout=15); return r.json()
+    except Exception:return {}
+
+GIFT_NAMES=[
+('🍬 Konfet',5),('🍭 Lollipop',7),('🍫 Shokolad',10),('🍊 Mandarin',8),('🍎 Olma',8),('🌷 Lola',15),('🌹 Atirgul',20),('🌻 Kungaboqar',18),('💐 Guldasta',35),('🎈 Shar',12),
+('🧸 Ayiqcha',45),('🐱 Mushukcha',40),('🐶 Kuchukcha',40),('🐰 Quyoncha',38),('🐼 Panda',55),('🦊 Tulki',50),('🐥 Jo‘ja',25),('🦋 Kapalak',22),('🐬 Delfin',60),('🦄 Unicorn',75),
+('🍰 Tort',35),('🧁 Keks',18),('🍩 Ponchik',15),('🍓 Qulupnay',12),('🍉 Tarvuz',15),('🍇 Uzum',14),('🍒 Gilos',14),('🍍 Ananas',20),('🥝 Kivi',12),('🍯 Asal',18),
+('☕ Qahva',15),('🧋 Bubble tea',25),('🥤 Ichimlik',12),('🍕 Pitsa',30),('🍔 Burger',30),('🍟 Fri',18),('🍿 Popkorn',20),('🍪 Pechenye',15),('🥨 Pretzel',16),('🍦 Muzqaymoq',18),
+('🎁 Sovg‘a qutisi',40),('🎀 Bant',20),('💌 Xat',12),('📚 Kitob',35),('✏️ Qalam',10),('🎨 Palitra',45),('🎧 Quloqchin',100),('🎮 Gamepad',120),('⌚ Soat',150),('📷 Kamera',180),
+('🌙 Oy',80),('⭐ Yulduz',90),('🌈 Kamalak',70),('☀️ Quyosh',75),('🌌 Galaktika',250),('🪐 Saturn',220),('☄️ Kometa',190),('🌟 Sehrli yulduz',160),('🧿 Tumor',100),('🔮 Kristall shar',180),
+('💎 Olmos',500),('💠 Safir',420),('❤️ Yoqut',400),('💚 Zumrad',450),('🪙 Oltin tanga',300),('🏅 Medal',350),('🏆 Kubok',600),('👑 Toj',900),('💍 Uzuk',550),('📿 Marvarid',480),
+('🏰 Saroy',1500),('🏯 Qasr',1300),('🏡 Orzu uyi',1000),('🚀 Raketa',750),('🛸 UFO',850),('🚗 Sport avtomobil',1200),('🛥️ Yaxta',1800),('✈️ Shaxsiy samolyot',2200),('🏝️ Orol',2500),('🌋 Vulkan',900),
+('🎄 Yangi yil archasi',300),('⛄ Qorbobo',250),('🎅 Santa',350),('🦌 Bug‘u',280),('❄️ Qor parchasi',80),('🧦 Sovg‘a paypoq',100),('🔔 Qo‘ng‘iroq',90),('🕯️ Sham',70),('🎆 Feyerverk',400),('🥂 Bayram',350),
+('🪽 Farishta qanoti',700),('🐉 Ajdarho',1100),('🦁 Sher',800),('🦚 Tovus',650),('🗝️ Oltin kalit',500),('🛡️ Qalqon',450),('⚔️ Afsonaviy qilich',1000),('🧙 Sehrgar shlyapasi',750),('🏆 Afsona kubogi',2000),('🌠 Orzular yulduzi',3000)
+]
+
 def init_db():
-    with db() as c:
-        # Keep the original MRHELPER tables intact for compatibility.
-        c.executescript("""
-        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT, username TEXT, created INTEGER);
-        CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, done INTEGER DEFAULT 0, created INTEGER);
-        CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, created INTEGER);
-        CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, created INTEGER);
-        CREATE TABLE IF NOT EXISTS finance(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, amount REAL, note TEXT, created INTEGER);
-        CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY, coins INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS transactions(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, kind TEXT NOT NULL, description TEXT, created INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY, reward INTEGER NOT NULL, usage_limit INTEGER NOT NULL, expires INTEGER NOT NULL, created_by INTEGER NOT NULL, created INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, user_id INTEGER NOT NULL, created INTEGER NOT NULL, UNIQUE(code,user_id));
-        CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL, invitee_id INTEGER NOT NULL UNIQUE, created INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL, theme_id TEXT NOT NULL, purchased INTEGER NOT NULL, PRIMARY KEY(user_id,theme_id));
-        CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY, active_theme TEXT NOT NULL DEFAULT 'midnight');
-        """)
+  with db() as c:
+    c.executescript('''
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT,username TEXT,created INTEGER);
+    CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,done INTEGER DEFAULT 0,created INTEGER);
+    CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
+    CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
+    CREATE TABLE IF NOT EXISTS finance(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,kind TEXT,amount REAL,note TEXT,created INTEGER);
+    CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY,coins INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,amount INTEGER NOT NULL,kind TEXT NOT NULL,description TEXT,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY,reward INTEGER NOT NULL,usage_limit INTEGER NOT NULL,expires INTEGER NOT NULL,created_by INTEGER NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL,user_id INTEGER NOT NULL,created INTEGER NOT NULL,UNIQUE(code,user_id));
+    CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL,invitee_id INTEGER NOT NULL UNIQUE,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL,theme_id TEXT NOT NULL,purchased INTEGER NOT NULL,PRIMARY KEY(user_id,theme_id));
+    CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY,active_theme TEXT NOT NULL DEFAULT 'midnight',lang TEXT NOT NULL DEFAULT 'uz');
+    CREATE TABLE IF NOT EXISTS gifts(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,price INTEGER NOT NULL,active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS sent_gifts(id INTEGER PRIMARY KEY AUTOINCREMENT,sender_id INTEGER NOT NULL,receiver_id INTEGER NOT NULL,gift_id INTEGER NOT NULL,message TEXT DEFAULT '',send_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS news(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,body TEXT NOT NULL,image TEXT DEFAULT '',url TEXT DEFAULT '',created_by INTEGER NOT NULL,created INTEGER NOT NULL,published INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS campaign_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,description TEXT NOT NULL,link TEXT DEFAULT '',reward INTEGER NOT NULL,channel TEXT DEFAULT '',expires INTEGER DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_by INTEGER NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS task_claims(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,reviewed INTEGER DEFAULT 0,UNIQUE(task_id,user_id));
+    CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,description TEXT NOT NULL,starts INTEGER NOT NULL,ends INTEGER NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_by INTEGER NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL,seen INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS user_access(user_id INTEGER PRIMARY KEY,checked INTEGER NOT NULL DEFAULT 0,allowed INTEGER NOT NULL DEFAULT 0);
+    ''')
+    if c.execute('SELECT COUNT(*) n FROM gifts').fetchone()['n']==0:
+      c.executemany('INSERT INTO gifts(name,price,active) VALUES(?,?,1)',GIFT_NAMES)
+    # Additive migration for installations created by earlier 1.x builds.
+    cols={r['name'] for r in c.execute('PRAGMA table_info(user_settings)')}
+    if 'lang' not in cols:c.execute("ALTER TABLE user_settings ADD COLUMN lang TEXT NOT NULL DEFAULT 'uz'")
+    # Ensure all legacy registered users have wallets; never overwrite existing balances.
+    c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) SELECT id,0 FROM users')
+    # One-time 10,000,000 MC admin grant; transaction marker prevents re-granting.
+    for admin_id in ADMIN_IDS:
+      c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(admin_id,))
+      if not c.execute("SELECT 1 FROM transactions WHERE user_id=? AND kind='admin_seed'",(admin_id,)).fetchone():
+        c.execute('UPDATE wallets SET coins=coins+10000000 WHERE user_id=?',(admin_id,))
+        c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(admin_id,10000000,'admin_seed','Boshlang‘ich admin balansi',NOW()))
+    # Built-in New Year event for the current season, only if no active one exists.
+    if not c.execute('SELECT 1 FROM events WHERE title=? AND ends>? LIMIT 1',('UZNEXT New Year 2027',NOW())).fetchone():
+      c.execute('INSERT INTO events(title,description,starts,ends,created_by,created) VALUES(?,?,?,?,?,?)',('UZNEXT New Year 2027','🎄 Yangi yil archasini bezang, do‘stlaringizga sovg‘a yuboring va maxsus event yangiliklarini kuzating!',int(time.mktime((2026,12,20,0,0,0,0,0,-1))),int(time.mktime((2027,1,10,23,59,0,0,0,-1))),0,NOW()))
 init_db()
 
-def tg(method, data):
-    if not BOT_TOKEN: return {}
-    try:
-        r = requests.post(f"{API}/{method}", json=data, timeout=15)
-        return r.json()
-    except Exception:
-        return {}
-
-def main_keyboard():
-    return {"keyboard":[[{"text":"📋 Vazifalar"},{"text":"💰 Moliya"}],
-        [{"text":"📅 Reja"},{"text":"📚 Study Center"}],
-        [{"text":"🤖 UZNEXT AI"},{"text":"👤 Profil"}]],
-        "resize_keyboard":True}
-
-def send(chat_id, text, markup=None):
-    payload={"chat_id":chat_id,"text":text}
-    if markup: payload["reply_markup"]=markup
-    tg("sendMessage",payload)
-
-def handle_message(m):
-    chat=m.get("chat",{}).get("id"); user=m.get("from",{}); uid=user.get("id")
-    if not chat or not uid: return
-    name=user.get("first_name","Do‘st")
-    text=(m.get("text") or "").strip()
-    with db() as c:
-        c.execute("INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)",
-                  (uid,name,user.get("username"),int(time.time())))
-        c.execute("UPDATE users SET name=?,username=? WHERE id=?",(name,user.get("username"),uid))
-    if text.startswith("/start"):
-        parts=text.split(maxsplit=1)
-        if len(parts)>1 and parts[1].startswith("ref_"):
-            try:
-                inviter=int(parts[1][4:])
-                if inviter != uid:
-                    with db() as c:
-                        c.execute("INSERT OR IGNORE INTO referrals(inviter_id,invitee_id,created) VALUES(?,?,?)",(inviter,uid,int(time.time())))
-            except ValueError: pass
-        send(chat,f"Assalomu alaykum, {name}!\n\nUZNEXT — kundalik ishlaringiz, vazifalaringiz va moliyangizni bir joyda boshqarish platformasi.\nMini App'ni ochib boshlang.",main_keyboard())
-    elif text in ("/help","❓ Yordam"):
-        send(chat,"Buyruqlar: /start — bosh menyu\n📋 Vazifalar — vazifalaringiz\n💰 Moliya — balans\nMini App — ilovaning asosiy oynasi.")
-    elif text == "📋 Vazifalar":
-        with db() as c:
-            rows=c.execute("SELECT title,done FROM tasks WHERE user_id=? ORDER BY id DESC LIMIT 10",(uid,)).fetchall()
-        body="\n".join([f"{'✓' if x['done'] else '•'} {x['title']}" for x in rows]) or "Hozircha vazifa yo‘q."
-        send(chat,"Vazifalaringiz:\n"+body+"\n\nYangi vazifa qo‘shish uchun Mini App'ni oching.")
-    elif text == "💰 Moliya":
-        with db() as c:
-            total=c.execute("SELECT COALESCE(SUM(CASE WHEN kind='in' THEN amount ELSE -amount END),0) v FROM finance WHERE user_id=?",(uid,)).fetchone()["v"]
-        send(chat,f"Hisoblangan balans: {total:,.0f} so‘m\nYozuvlarni Mini App orqali kiriting.")
-    elif text == "📅 Reja":
-        send(chat,"Kunlik rejangizni UZNEXT Mini App ichidagi Vazifalar bo‘limida boshqaring.")
-    elif text == "📚 Study Center":
-        send(chat,"Study Center — o‘qish va bilimlarni rivojlantirish bo‘limi. Yangi darslar bosqichma-bosqich qo‘shiladi.")
-    elif text == "🤖 UZNEXT AI":
-        send(chat,"UZNEXT AI bo‘limi tayyorlanmoqda. AI xizmatini yoqish uchun keyinchalik API kaliti ulanadi.")
-    elif text == "👤 Profil":
-        with db() as c:
-            n=c.execute("SELECT COUNT(*) n FROM tasks WHERE user_id=?",(uid,)).fetchone()["n"]
-            done=c.execute("SELECT COUNT(*) n FROM tasks WHERE user_id=? AND done=1",(uid,)).fetchone()["n"]
-            coins=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
-        send(chat,f"{name}\nID: {uid}\nVazifalar: {n}\nBajarilgan: {done}\nMR Coins: {coins['coins'] if coins else 0}")
-    else:
-        send(chat,"Xabaringiz qabul qilindi. Menyudan bo‘lim tanlang yoki UZNEXT Mini App'ni oching.",main_keyboard())
-
-def verify_init_data(init_data):
-    if not BOT_TOKEN or not init_data: return None
-    vals=dict(parse_qsl(init_data,keep_blank_values=True))
-    received=vals.pop("hash",None)
-    if not received: return None
-    check="\n".join(f"{k}={v}" for k,v in sorted(vals.items()))
-    secret=hmac.new(b"WebAppData",BOT_TOKEN.encode(),hashlib.sha256).digest()
-    calc=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(calc,received): return None
-    try:
-        if time.time()-int(vals.get("auth_date","0")) > 86400: return None
-        return json.loads(vals["user"])
-    except Exception: return None
+def verify_init_data(raw):
+  if not BOT_TOKEN or not raw:return None
+  vals=dict(parse_qsl(raw,keep_blank_values=True)); received=vals.pop('hash',None)
+  if not received:return None
+  check='\n'.join(f'{k}={v}' for k,v in sorted(vals.items()))
+  secret=hmac.new(b'WebAppData',BOT_TOKEN.encode(),hashlib.sha256).digest()
+  calc=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
+  if not hmac.compare_digest(calc,received):return None
+  try:
+    if NOW()-int(vals.get('auth_date','0'))>86400:return None
+    return json.loads(vals['user'])
+  except Exception:return None
 
 def current_user():
-    data=request.headers.get("X-Telegram-Init-Data","")
-    if not data and request.is_json:
-        data=(request.get_json(silent=True) or {}).get("initData","")
-    return verify_init_data(data)
+  raw=request.headers.get('X-Telegram-Init-Data','')
+  if not raw and request.is_json:raw=(request.get_json(silent=True) or {}).get('initData','')
+  return verify_init_data(raw)
+
+def is_admin(uid):return int(uid) in ADMIN_IDS
+def valid_http_url(value):
+  value=str(value or '').strip()
+  if not value:return True
+  return urlparse(value).scheme in ('http','https') and bool(urlparse(value).netloc)
+
+def notify(uid,title,body):
+  with db() as c:c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,title,body,NOW()))
+
+def main_keyboard():
+  if WEBAPP_URL:return {'inline_keyboard':[[{'text':'🚀 Open UZNEXT','web_app':{'url':WEBAPP_URL}}]]}
+  return None
+
+def send(chat_id,text,markup=None):
+  payload={'chat_id':chat_id,'text':text}
+  if markup:payload['reply_markup']=markup
+  return tg('sendMessage',payload)
+
+def send_telegram(uid,text):
+  if not BOT_TOKEN:return False
+  r=tg('sendMessage',{'chat_id':uid,'text':text})
+  return bool(r.get('ok'))
+
+def deliver_due_gifts():
+  now=NOW(); sent=0
+  with db() as c:
+    c.execute('BEGIN IMMEDIATE')
+    rows=c.execute("SELECT sg.*,g.name gift_name,u.name sender_name FROM sent_gifts sg JOIN gifts g ON g.id=sg.gift_id LEFT JOIN users u ON u.id=sg.sender_id WHERE sg.status='scheduled' AND sg.send_at<=?",(now,)).fetchall()
+    for row in rows:
+      body=f"🎁 Sizga {row['sender_name'] or 'Do‘stingiz'} sovg‘a yubordi: {row['gift_name']}\n"
+      if row['message']:body+='💌 Tilak: '+row['message']
+      c.execute("UPDATE sent_gifts SET status='sent' WHERE id=?",(row['id'],))
+      c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(row['receiver_id'],'Yangi sovg‘a!',body,now))
+      send_telegram(row['receiver_id'],body);sent+=1
+  return sent
+
+def check_required_subscriptions(uid):
+  if not REQUIRED_CHANNELS:return True,[]
+  missing=[]
+  for channel in REQUIRED_CHANNELS:
+    r=tg('getChatMember',{'chat_id':channel,'user_id':uid})
+    status=(r.get('result') or {}).get('status')
+    if not r.get('ok') or status not in ('member','administrator','creator'):missing.append(channel)
+  return not missing,missing
 
 @app.before_request
-def protect_api():
-    if request.path.startswith("/api/") and request.path not in ("/api/health",):
-        u=current_user()
-        if not u: return jsonify({"error":"Ilovani Telegram ichidan oching."}),401
-        request.telegram_user=u
-        uid=int(u["id"])
-        with db() as c:
-            c.execute("INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)",
-                      (uid,u.get("first_name","User"),u.get("username"),int(time.time())))
-            c.execute("INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)",(uid,))
+def auth():
+  if request.path.startswith('/api/') and request.path not in ('/api/health','/api/cron/deliver-gifts'):
+    u=current_user()
+    if not u:return jsonify({'error':'Ilovani Telegram ichidan oching.'}),401
+    request.telegram_user=u;uid=int(u['id']);now=NOW()
+    with db() as c:
+      c.execute('INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)',(uid,u.get('first_name','User'),u.get('username'),now))
+      c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+      c.execute('INSERT OR IGNORE INTO user_settings(user_id,active_theme,lang) VALUES(? ,\'midnight\',\'uz\')',(uid,))
+    if REQUIRED_CHANNELS and request.path not in ('/api/onboarding','/api/onboarding/check','/api/settings/language'):
+      ok,missing=check_required_subscriptions(uid)
+      if not ok:return jsonify({'error':'Davom etish uchun majburiy kanallarga obuna bo‘ling.','subscription_required':True,'channels':missing}),403
 
-@app.get("/")
-def index(): return send_from_directory("webapp","index.html")
-@app.get("/health")
-def health(): return {"ok":True,"service":"UZNEXT"}
-@app.get("/api/health")
-def api_health(): return {"ok":True}
+@app.get('/')
+def index():return send_from_directory('webapp','index.html')
+@app.get('/health')
+def health():return {'ok':True,'service':'UZNEXT 1.2'}
+@app.get('/api/health')
+def api_health():return {'ok':True,'version':'1.2'}
 
-@app.get("/api/data")
+@app.get('/api/onboarding')
+def onboarding():
+ uid=int(request.telegram_user['id']);ok,missing=check_required_subscriptions(uid)
+ with db() as c:lang=c.execute('SELECT lang FROM user_settings WHERE user_id=?',(uid,)).fetchone()['lang']
+ return jsonify({'ok':ok,'lang':lang,'required':[{'name':x,'url':('https://t.me/'+x.lstrip('@')) if x.startswith('@') else ''} for x in REQUIRED_CHANNELS],'missing':missing,'user':request.telegram_user})
+@app.post('/api/onboarding/check')
+def onboarding_check():
+ uid=int(request.telegram_user['id']);ok,missing=check_required_subscriptions(uid)
+ if ok:
+  with db() as c:c.execute('INSERT INTO user_access(user_id,checked,allowed) VALUES(?,?,1) ON CONFLICT(user_id) DO UPDATE SET checked=excluded.checked,allowed=1',(uid,NOW()))
+ return jsonify({'ok':ok,'missing':missing})
+
+@app.get('/api/data')
 def data():
-    uid=int(request.telegram_user["id"])
-    with db() as c:
-        tasks=[dict(x) for x in c.execute("SELECT * FROM tasks WHERE user_id=? ORDER BY id DESC",(uid,))]
-        finance=[dict(x) for x in c.execute("SELECT * FROM finance WHERE user_id=? ORDER BY id DESC LIMIT 50",(uid,))]
-        wallet=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
-        tx=[dict(x) for x in c.execute("SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 20",(uid,))]
-    return jsonify({"tasks":tasks,"finance":finance,"coins":wallet["coins"] if wallet else 0,"transactions":tx})
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  tasks=[dict(x) for x in c.execute('SELECT * FROM tasks WHERE user_id=? ORDER BY id DESC',(uid,))]
+  finance=[dict(x) for x in c.execute('SELECT * FROM finance WHERE user_id=? ORDER BY id DESC LIMIT 50',(uid,))]
+  coins=c.execute('SELECT coins FROM wallets WHERE user_id=?',(uid,)).fetchone()['coins']
+  tx=[dict(x) for x in c.execute('SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 20',(uid,))]
+  settings=dict(c.execute('SELECT * FROM user_settings WHERE user_id=?',(uid,)).fetchone())
+ return jsonify({'tasks':tasks,'finance':finance,'coins':coins,'transactions':tx,'is_admin':is_admin(uid),'settings':settings})
 
-@app.post("/api/task")
+@app.post('/api/task')
 def add_task():
-    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}
-    title=str(d.get("title","")).strip()
-    if not title or len(title)>180: return jsonify({"error":"Vazifa nomi noto‘g‘ri"}),400
-    with db() as c: c.execute("INSERT INTO tasks(user_id,title,done,created) VALUES(?,?,0,?)",(uid,title,int(time.time())))
-    return jsonify({"ok":True})
-
-@app.post("/api/task/toggle")
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip()
+ if not title or len(title)>180:return jsonify({'error':'Vazifa nomi noto‘g‘ri'}),400
+ with db() as c:c.execute('INSERT INTO tasks(user_id,title,done,created) VALUES(?,?,0,?)',(uid,title,NOW()))
+ return {'ok':True}
+@app.post('/api/task/toggle')
 def toggle_task():
-    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}; task_id=int(d.get("id",0))
-    with db() as c:
-        row=c.execute("SELECT done FROM tasks WHERE id=? AND user_id=?",(task_id,uid)).fetchone()
-        if not row: return jsonify({"error":"Vazifa topilmadi"}),404
-        new_done=0 if row["done"] else 1
-        c.execute("UPDATE tasks SET done=? WHERE id=? AND user_id=?",(new_done,task_id,uid))
-        # Completing a task does not award currency; MC is reserved for cosmetic purchases.
-    return jsonify({"ok":True,"done":bool(new_done)})
-
-@app.post("/api/finance")
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};tid=int(d.get('id',0))
+ with db() as c:
+  row=c.execute('SELECT done FROM tasks WHERE id=? AND user_id=?',(tid,uid)).fetchone()
+  if not row:return jsonify({'error':'Vazifa topilmadi'}),404
+  done=0 if row['done'] else 1;c.execute('UPDATE tasks SET done=? WHERE id=? AND user_id=?',(done,tid,uid))
+ return {'ok':True,'done':bool(done)}
+@app.post('/api/finance')
 def add_finance():
-    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}
-    try: amount=float(d.get("amount",0))
-    except (TypeError,ValueError): return jsonify({"error":"Summa noto‘g‘ri"}),400
-    if amount<=0 or amount>100000000000: return jsonify({"error":"Summa noto‘g‘ri"}),400
-    kind=d.get("kind")
-    if kind not in ("in","out"): return jsonify({"error":"Tur noto‘g‘ri"}),400
-    with db() as c: c.execute("INSERT INTO finance(user_id,kind,amount,note,created) VALUES(?,?,?,?,?)",(uid,kind,amount,str(d.get("note",""))[:150],int(time.time())))
-    return jsonify({"ok":True})
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ try:amount=float(d.get('amount',0))
+ except (TypeError,ValueError):return jsonify({'error':'Summa noto‘g‘ri'}),400
+ if amount<=0 or amount>1e11:return jsonify({'error':'Summa noto‘g‘ri'}),400
+ if d.get('kind') not in ('in','out'):return jsonify({'error':'Tur noto‘g‘ri'}),400
+ with db() as c:c.execute('INSERT INTO finance(user_id,kind,amount,note,created) VALUES(?,?,?,?,?)',(uid,d['kind'],amount,str(d.get('note',''))[:150],NOW()))
+ return {'ok':True}
 
-@app.post("/api/promo/redeem")
-def redeem_promo():
-    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}
-    code=str(d.get("code","")).strip().upper()
-    if len(code)!=4 or not code.isdigit(): return jsonify({"error":"4 xonali kod kiriting"}),400
-    now=int(time.time())
-    with db() as c:
-        promo=c.execute("SELECT * FROM promo_codes WHERE code=?",(code,)).fetchone()
-        if not promo: return jsonify({"error":"Promo-kod topilmadi"}),404
-        if promo["expires"]<now: return jsonify({"error":"Promo-kod muddati tugagan"}),400
-        used=c.execute("SELECT COUNT(*) n FROM promo_redemptions WHERE code=?",(code,)).fetchone()["n"]
-        if used>=promo["usage_limit"]: return jsonify({"error":"Promo-kod limiti tugagan"}),400
-        try:
-            c.execute("INSERT INTO promo_redemptions(code,user_id,created) VALUES(?,?,?)",(code,uid,now))
-        except sqlite3.IntegrityError:
-            return jsonify({"error":"Bu koddan avval foydalangansiz"}),409
-        # Correct transaction insert: 5 columns and 5 values.
-        c.execute("UPDATE wallets SET coins=coins+? WHERE user_id=?",(promo["reward"],uid))
-        c.execute("INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)",
-                  (uid,promo["reward"],"promo",f"Promo {code}",now))
-    return jsonify({"ok":True,"reward":promo["reward"]})
+@app.get('/api/gifts')
+def gifts():
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT id,name,price FROM gifts WHERE active=1 ORDER BY id')]
+ return jsonify({'gifts':rows})
+@app.post('/api/gifts/send')
+def gift_send():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};username=str(d.get('username','')).strip().lstrip('@');message=str(d.get('message','')).strip();when=d.get('send_at',NOW())
+ if not username or len(username)>64:return jsonify({'error':'Do‘stingiz usernameini kiriting'}),400
+ if len(message)>300:return jsonify({'error':'Tilak 300 belgidan oshmasin'}),400
+ try:when=int(when)
+ except (TypeError,ValueError):return jsonify({'error':'Yuborish vaqti noto‘g‘ri'}),400
+ now=NOW()
+ if when<now-30 or when>now+90*86400:return jsonify({'error':'Yuborish vaqti hozirdan 90 kun ichida bo‘lishi kerak'}),400
+ with db() as c:
+  receiver=c.execute('SELECT id,name FROM users WHERE lower(username)=lower(?)',(username,)).fetchone()
+  if not receiver:return jsonify({'error':'Bu username bilan ro‘yxatdan o‘tgan foydalanuvchi topilmadi'}),404
+  if receiver['id']==uid:return jsonify({'error':'O‘zingizga sovg‘a yubora olmaysiz'}),400
+  gift=c.execute('SELECT * FROM gifts WHERE id=? AND active=1',(int(d.get('gift_id',0)),)).fetchone()
+  if not gift:return jsonify({'error':'Sovg‘a topilmadi'}),404
+  wallet=c.execute('SELECT coins FROM wallets WHERE user_id=?',(uid,)).fetchone()
+  if not wallet or wallet['coins']<gift['price']:return jsonify({'error':'MC yetarli emas'}),400
+  c.execute('UPDATE wallets SET coins=coins-? WHERE user_id=?',(gift['price'],uid))
+  c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,-gift['price'],'gift_sent',f'{gift["name"]} → @{username}',now))
+  status='sent' if when<=now else 'scheduled'
+  c.execute('INSERT INTO sent_gifts(sender_id,receiver_id,gift_id,message,send_at,status,created) VALUES(?,?,?,?,?,?,?)',(uid,receiver['id'],gift['id'],message,when,status,now))
+  gid=c.execute('SELECT last_insert_rowid()').fetchone()[0]
+  if status=='sent':
+   body=f"🎁 Sizga sovg‘a keldi: {gift['name']}\n"
+   if message:body+='💌 Tilak: '+message
+   c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(receiver['id'],'Yangi sovg‘a!',body,now))
+   # Best-effort Telegram delivery; in-app inbox remains available either way.
+   send_telegram(receiver['id'],body)
+ return jsonify({'ok':True,'gift_id':gid,'status':status,'referral_link':(f'https://t.me/{BOT_USERNAME}?start=ref_{uid}' if BOT_USERNAME else ''),'share_text':f"🎁 Men sizga UZNEXT orqali {gift['name']} yubordim! 💜"+(f"\n💌 {message}" if message else '')})
+@app.get('/api/trees')
+def trees():
+ uid=int(request.telegram_user['id']);now=NOW();day_start=now-((now+5*3600)%86400);local=time.gmtime(now+5*3600);month_start=int(time.mktime((local.tm_year,local.tm_mon,1,0,0,0,0,0,-1)))-5*3600
+ with db() as c:
+  def top(where,params=()):
+   return [dict(x) for x in c.execute(f"SELECT u.id,u.name,u.username,COUNT(sg.id) gifts FROM sent_gifts sg JOIN users u ON u.id=sg.receiver_id WHERE sg.status='sent' AND {where} GROUP BY u.id ORDER BY gifts DESC,MAX(sg.send_at) DESC LIMIT 10",params)]
+  daily=top('sg.send_at>=?',(day_start,));season=top('sg.send_at>=?',(month_start,));alltime=top('1=1')
+  friends=[dict(x) for x in c.execute("SELECT u.id,u.name,u.username,COUNT(sg.id) gifts FROM sent_gifts sg JOIN users u ON u.id=CASE WHEN sg.sender_id=? THEN sg.receiver_id ELSE sg.sender_id END WHERE sg.sender_id=? OR sg.receiver_id=? GROUP BY u.id ORDER BY MAX(sg.send_at) DESC LIMIT 30",(uid,uid,uid))]
+ return jsonify({'daily':daily,'season':season,'all':alltime,'friends':friends})
 
-@app.post("/api/admin/promo")
-def create_promo():
-    uid=int(request.telegram_user["id"])
-    if uid not in ADMIN_IDS: return jsonify({"error":"Ruxsat yo‘q"}),403
-    d=request.get_json(silent=True) or {}
-    code=str(d.get("code","")).strip()
-    try:
-        reward=int(d.get("reward",0)); limit=int(d.get("limit",1)); minutes=int(d.get("minutes",10))
-    except (TypeError,ValueError): return jsonify({"error":"Qiymatlar noto‘g‘ri"}),400
-    if not code: code="".join(secrets.choice(string.digits) for _ in range(4))
-    if len(code)!=4 or not code.isdigit() or not 1<=reward<=100000 or not 1<=limit<=100000 or not 1<=minutes<=1440:
-        return jsonify({"error":"Kod 4 raqamli, mukofot/limit/muddat esa ruxsat etilgan oraliqda bo‘lsin"}),400
-    now=int(time.time())
-    with db() as c:
-        try: c.execute("INSERT INTO promo_codes(code,reward,usage_limit,expires,created_by,created) VALUES(?,?,?,?,?,?)",
-                       (code,reward,limit,now+minutes*60,uid,now))
-        except sqlite3.IntegrityError: return jsonify({"error":"Bu kod allaqachon mavjud"}),409
-    return jsonify({"ok":True,"code":code,"reward":reward,"limit":limit,"expires_in_minutes":minutes})
+@app.get('/api/gifts/mine')
+def my_gifts():
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  sent=[dict(x) for x in c.execute('SELECT sg.*,g.name gift_name,u.username receiver_username FROM sent_gifts sg JOIN gifts g ON g.id=sg.gift_id LEFT JOIN users u ON u.id=sg.receiver_id WHERE sg.sender_id=? ORDER BY sg.id DESC LIMIT 50',(uid,))]
+  received=[dict(x) for x in c.execute('SELECT sg.*,g.name gift_name,u.username sender_username FROM sent_gifts sg JOIN gifts g ON g.id=sg.gift_id LEFT JOIN users u ON u.id=sg.sender_id WHERE sg.receiver_id=? ORDER BY sg.id DESC LIMIT 50',(uid,))]
+ return jsonify({'sent':sent,'received':received})
 
-@app.get("/api/referral")
+@app.post('/api/admin/gifts/price')
+def admin_gift_price():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ d=request.get_json(silent=True) or {}
+ try:gid=int(d.get('gift_id',0));price=int(d.get('price',-1))
+ except (TypeError,ValueError):return jsonify({'error':'Qiymat noto‘g‘ri'}),400
+ if price<0 or price>10000000:return jsonify({'error':'Narx 0 dan 10 000 000 MC gacha bo‘lishi kerak'}),400
+ with db() as c:
+  if not c.execute('SELECT 1 FROM gifts WHERE id=?',(gid,)).fetchone():return jsonify({'error':'Sovg‘a topilmadi'}),404
+  c.execute('UPDATE gifts SET price=? WHERE id=?',(price,gid))
+ return {'ok':True}
+
+@app.get('/api/news')
+def news_list():
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT id,title,body,image,url,created FROM news WHERE published=1 ORDER BY id DESC LIMIT 50')]
+ return jsonify({'news':rows})
+@app.post('/api/admin/news')
+def news_create():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip();body=str(d.get('body','')).strip();url=str(d.get('url','')).strip()
+ if not title or not body or len(title)>140 or len(body)>5000 or not valid_http_url(url):return jsonify({'error':'Sarlavha, matn yoki havola noto‘g‘ri'}),400
+ with db() as c:c.execute('INSERT INTO news(title,body,image,url,created_by,created) VALUES(?,?,?,?,?,?)',(title,body,str(d.get('image',''))[:500],url[:500],uid,NOW()))
+ return {'ok':True}
+
+@app.get('/api/campaign-tasks')
+def campaign_tasks():
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  rows=[dict(x) for x in c.execute('SELECT t.*,tc.status claim_status FROM campaign_tasks t LEFT JOIN task_claims tc ON tc.task_id=t.id AND tc.user_id=? WHERE t.active=1 AND (t.expires=0 OR t.expires>?) ORDER BY t.id DESC',(uid,NOW()))]
+ return jsonify({'tasks':rows})
+@app.post('/api/campaign-tasks/claim')
+def claim_task():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};tid=int(d.get('task_id',0))
+ with db() as c:
+  t=c.execute('SELECT * FROM campaign_tasks WHERE id=? AND active=1',(tid,)).fetchone()
+  if not t:return jsonify({'error':'Vazifa topilmadi'}),404
+  if t['expires'] and t['expires']<NOW():return jsonify({'error':'Vazifa muddati tugagan'}),400
+  if t['channel']:
+   member=tg('getChatMember',{'chat_id':t['channel'],'user_id':uid})
+   status=(member.get('result') or {}).get('status')
+   if not member.get('ok') or status not in ('member','administrator','creator'):return jsonify({'error':'Avval ko‘rsatilgan kanalga obuna bo‘ling. Bot kanal admini bo‘lishi kerak.'}),403
+  try:c.execute('INSERT INTO task_claims(task_id,user_id,status,created) VALUES(?,?,?,?)',(tid,uid,'pending',NOW()))
+  except sqlite3.IntegrityError:return jsonify({'error':'Bu vazifa uchun avval so‘rov yuborgansiz'}),409
+ return {'ok':True,'message':'So‘rovingiz adminga yuborildi'}
+@app.post('/api/admin/tasks')
+def admin_task_create():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip();desc=str(d.get('description','')).strip();link=str(d.get('link','')).strip();channel=str(d.get('channel','')).strip()
+ try:reward=int(d.get('reward',0));expires=int(d.get('expires',0))
+ except (TypeError,ValueError):return jsonify({'error':'Mukofot yoki sana noto‘g‘ri'}),400
+ if not title or not desc or len(title)>140 or reward<0 or reward>1000000 or not valid_http_url(link):return jsonify({'error':'Vazifa ma’lumotlari noto‘g‘ri'}),400
+ with db() as c:c.execute('INSERT INTO campaign_tasks(title,description,link,reward,channel,expires,created_by,created) VALUES(?,?,?,?,?,?,?,?)',(title,desc,link, reward,channel,expires,uid,NOW()))
+ return {'ok':True}
+@app.get('/api/admin/claims')
+def admin_claims():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ with db() as c:rows=[dict(x) for x in c.execute("SELECT tc.*,t.title,u.name,u.username FROM task_claims tc JOIN campaign_tasks t ON t.id=tc.task_id JOIN users u ON u.id=tc.user_id WHERE tc.status='pending' ORDER BY tc.id")]
+ return jsonify({'claims':rows})
+@app.post('/api/admin/claims/review')
+def review_claim():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ d=request.get_json(silent=True) or {};cid=int(d.get('claim_id',0));approve=bool(d.get('approve'))
+ with db() as c:
+  row=c.execute("SELECT tc.*,t.reward,t.title FROM task_claims tc JOIN campaign_tasks t ON t.id=tc.task_id WHERE tc.id=? AND tc.status='pending'",(cid,)).fetchone()
+  if not row:return jsonify({'error':'So‘rov topilmadi'}),404
+  status='approved' if approve else 'rejected';c.execute('UPDATE task_claims SET status=?,reviewed=? WHERE id=?',(status,NOW(),cid))
+  if approve and row['reward']>0:
+   c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(row['reward'],row['user_id']))
+   c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(row['user_id'],row['reward'],'task_reward',row['title'],NOW()))
+  c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(row['user_id'],'Vazifa tekshirildi',('Tasdiqlandi: ' if approve else 'Rad etildi: ')+row['title'],NOW()))
+ return {'ok':True}
+
+@app.get('/api/events')
+def events():
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT * FROM events WHERE active=1 AND ends>? ORDER BY starts',(NOW(),))]
+ return jsonify({'events':rows})
+@app.post('/api/admin/events')
+def event_create():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip();desc=str(d.get('description','')).strip()
+ try:starts=int(d.get('starts',NOW()));ends=int(d.get('ends',starts+7*86400))
+ except (TypeError,ValueError):return jsonify({'error':'Sana noto‘g‘ri'}),400
+ if not title or not desc or ends<=starts:return jsonify({'error':'Event ma’lumotlari noto‘g‘ri'}),400
+ with db() as c:c.execute('INSERT INTO events(title,description,starts,ends,created_by,created) VALUES(?,?,?,?,?,?)',(title,desc,starts,ends,uid,NOW()))
+ return {'ok':True}
+
+@app.get('/api/notifications')
+def notifications():
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  rows=[dict(x) for x in c.execute('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50',(uid,))]
+  c.execute('UPDATE notifications SET seen=1 WHERE user_id=?',(uid,))
+ return jsonify({'notifications':rows})
+
+@app.get('/api/referral')
 def referral():
-    uid=int(request.telegram_user["id"])
-    with db() as c: count=c.execute("SELECT COUNT(*) n FROM referrals WHERE inviter_id=?",(uid,)).fetchone()["n"]
-    link=f"https://t.me/{BOT_USERNAME}?start=ref_{uid}" if BOT_USERNAME else ""
-    return jsonify({"count":count,"link":link,"note":"Takliflar hozircha qayd etiladi; mukofot shartlari keyingi bosqichda faollashtiriladi."})
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  count=c.execute('SELECT COUNT(*) n FROM referrals WHERE inviter_id=?',(uid,)).fetchone()['n']
+  reward=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND kind='referral'",(uid,)).fetchone()['n']
+ link=f'https://t.me/{BOT_USERNAME}?start=ref_{uid}' if BOT_USERNAME else ''
+ return jsonify({'count':count,'reward':reward,'link':link,'bonus_per_friend':50})
+@app.post('/api/transfer')
+def transfer():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};username=str(d.get('username','')).strip().lstrip('@')
+ try:amount=int(d.get('amount',0))
+ except (TypeError,ValueError):return jsonify({'error':'MC miqdori noto‘g‘ri'}),400
+ if not username or amount<1 or amount>1000000:return jsonify({'error':'Username yoki MC miqdori noto‘g‘ri'}),400
+ with db() as c:
+  to=c.execute('SELECT id FROM users WHERE lower(username)=lower(?)',(username,)).fetchone()
+  if not to:return jsonify({'error':'Foydalanuvchi ro‘yxatdan o‘tmagan'}),404
+  if to['id']==uid:return jsonify({'error':'O‘zingizga MC yubora olmaysiz'}),400
+  sender=c.execute('SELECT coins FROM wallets WHERE user_id=?',(uid,)).fetchone()
+  if not sender or sender['coins']<amount:return jsonify({'error':'MC yetarli emas'}),400
+  c.execute('UPDATE wallets SET coins=coins-? WHERE user_id=?',(amount,uid));c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(amount,to['id']))
+  now=NOW();c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,-amount,'transfer_out','@'+username,now));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(to['id'],amount,'transfer_in','@'+(request.telegram_user.get('username') or str(uid)),now))
+  c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(to['id'],'MC qabul qilindi',f'Sizga {amount} MC yuborildi.',now))
+ return {'ok':True}
+@app.post('/api/promo/redeem')
+def redeem_promo():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};code=str(d.get('code','')).strip().upper();now=NOW()
+ if not code or len(code)>32:return jsonify({'error':'Promo kod noto‘g‘ri'}),400
+ with db() as c:
+  p=c.execute('SELECT * FROM promo_codes WHERE code=?',(code,)).fetchone()
+  if not p:return jsonify({'error':'Promo-kod topilmadi'}),404
+  if p['expires']<now:return jsonify({'error':'Promo-kod muddati tugagan'}),400
+  used=c.execute('SELECT COUNT(*) n FROM promo_redemptions WHERE code=?',(code,)).fetchone()['n']
+  if used>=p['usage_limit']:return jsonify({'error':'Promo-kod limiti tugagan'}),400
+  try:c.execute('INSERT INTO promo_redemptions(code,user_id,created) VALUES(?,?,?)',(code,uid,now))
+  except sqlite3.IntegrityError:return jsonify({'error':'Bu koddan avval foydalangansiz'}),409
+  c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(p['reward'],uid));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,p['reward'],'promo',f'Promo {code}',now))
+ return {'ok':True,'reward':p['reward']}
+@app.post('/api/admin/promo')
+def create_promo():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Ruxsat yo‘q'}),403
+ d=request.get_json(silent=True) or {};code=str(d.get('code','')).strip().upper()
+ try:reward=int(d.get('reward',0));limit=int(d.get('limit',1));minutes=int(d.get('minutes',10))
+ except (TypeError,ValueError):return jsonify({'error':'Qiymatlar noto‘g‘ri'}),400
+ if not code:code=''.join(secrets.choice(string.digits) for _ in range(4))
+ if len(code)>32 or not 1<=reward<=1000000 or not 1<=limit<=100000 or not 1<=minutes<=525600:return jsonify({'error':'Kod, mukofot, limit yoki muddat noto‘g‘ri'}),400
+ now=NOW()
+ with db() as c:
+  try:c.execute('INSERT INTO promo_codes(code,reward,usage_limit,expires,created_by,created) VALUES(?,?,?,?,?,?)',(code,reward,limit,now+minutes*60,uid,now))
+  except sqlite3.IntegrityError:return jsonify({'error':'Bu kod allaqachon mavjud'}),409
+ return {'ok':True,'code':code,'reward':reward,'limit':limit,'expires_in_minutes':minutes}
+@app.post('/api/admin/wallet')
+def admin_wallet():
+ uid=int(request.telegram_user['id'])
+ if not is_admin(uid):return jsonify({'error':'Faqat admin uchun'}),403
+ d=request.get_json(silent=True) or {};username=str(d.get('username','')).strip().lstrip('@')
+ try:amount=int(d.get('amount',0))
+ except (TypeError,ValueError):return jsonify({'error':'MC miqdori noto‘g‘ri'}),400
+ if not username or amount==0 or abs(amount)>10000000:return jsonify({'error':'Username yoki miqdor noto‘g‘ri'}),400
+ with db() as c:
+  target=c.execute('SELECT id FROM users WHERE lower(username)=lower(?)',(username,)).fetchone()
+  if not target:return jsonify({'error':'Foydalanuvchi topilmadi'}),404
+  w=c.execute('SELECT coins FROM wallets WHERE user_id=?',(target['id'],)).fetchone()
+  if amount<0 and w['coins']<abs(amount):return jsonify({'error':'Foydalanuvchida buncha MC yo‘q'}),400
+  c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(amount,target['id']))
+  c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(target['id'],amount,'admin_adjust','Admin tomonidan',NOW()))
+ return {'ok':True}
+@app.post('/api/settings/language')
+def set_language():
+ uid=int(request.telegram_user['id']);lang=(request.get_json(silent=True) or {}).get('lang')
+ if lang not in ('uz','ru','en'):return jsonify({'error':'Til tanlanmadi'}),400
+ with db() as c:c.execute('UPDATE user_settings SET lang=? WHERE user_id=?',(lang,uid))
+ return {'ok':True}
 
-THEMES = {
-    "midnight": {"name":"Midnight Purple", "price":0, "colors":["#090711","#8b5cf6","#c4b5fd"]},
-    "ocean": {"name":"Deep Ocean", "price":80, "colors":["#07131e","#0ea5e9","#7dd3fc"]},
-    "emerald": {"name":"Emerald Night", "price":120, "colors":["#071710","#10b981","#6ee7b7"]},
-    "sunset": {"name":"Royal Sunset", "price":150, "colors":["#1b0c18","#ec4899","#f9a8d4"]},
-    "gold": {"name":"Black Gold", "price":200, "colors":["#17130a","#d4a84f","#f5df9b"]}
-}
-
-@app.get("/api/studio")
+THEMES={'midnight':{'name':'Midnight Purple','price':0,'colors':['#090711','#8b5cf6','#c4b5fd']},'ocean':{'name':'Deep Ocean','price':80,'colors':['#07131e','#0ea5e9','#7dd3fc']},'emerald':{'name':'Emerald Night','price':120,'colors':['#071710','#10b981','#6ee7b7']},'sunset':{'name':'Royal Sunset','price':150,'colors':['#1b0c18','#ec4899','#f9a8d4']},'gold':{'name':'Black Gold','price':200,'colors':['#17130a','#d4a84f','#f5df9b']}}
+@app.get('/api/studio')
 def studio_data():
-    uid=int(request.telegram_user["id"])
-    with db() as c:
-        c.execute("INSERT OR IGNORE INTO user_settings(user_id,active_theme) VALUES(?, 'midnight')",(uid,))
-        owned=[x["theme_id"] for x in c.execute("SELECT theme_id FROM user_themes WHERE user_id=?",(uid,)).fetchall()]
-        active=c.execute("SELECT active_theme FROM user_settings WHERE user_id=?",(uid,)).fetchone()["active_theme"]
-        wallet=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
-    owned=list(set(owned+['midnight']))
-    return jsonify({"themes":THEMES,"owned":owned,"active":active,"coins":wallet["coins"] if wallet else 0})
-
-@app.post("/api/studio/buy")
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  owned=[x['theme_id'] for x in c.execute('SELECT theme_id FROM user_themes WHERE user_id=?',(uid,))];active=c.execute('SELECT active_theme FROM user_settings WHERE user_id=?',(uid,)).fetchone()['active_theme'];coins=c.execute('SELECT coins FROM wallets WHERE user_id=?',(uid,)).fetchone()['coins']
+ return jsonify({'themes':THEMES,'owned':list(set(owned+['midnight'])),'active':active,'coins':coins})
+@app.post('/api/studio/buy')
 def studio_buy():
-    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}; tid=str(d.get("theme_id",""))
-    if tid not in THEMES: return jsonify({"error":"Dizayn topilmadi"}),404
-    price=THEMES[tid]["price"]
-    with db() as c:
-        if c.execute("SELECT 1 FROM user_themes WHERE user_id=? AND theme_id=?",(uid,tid)).fetchone() or tid=="midnight":
-            return jsonify({"error":"Bu dizayn sizda bor"}),409
-        wallet=c.execute("SELECT coins FROM wallets WHERE user_id=?",(uid,)).fetchone()
-        if not wallet or wallet["coins"]<price: return jsonify({"error":"MC yetarli emas"}),400
-        now=int(time.time())
-        c.execute("UPDATE wallets SET coins=coins-? WHERE user_id=?",(price,uid))
-        c.execute("INSERT INTO user_themes(user_id,theme_id,purchased) VALUES(?,?,?)",(uid,tid,now))
-        c.execute("INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)",(uid,-price,"cosmetic",f"{THEMES[tid]['name']} dizayni",now))
-    return jsonify({"ok":True,"coins":wallet["coins"]-price})
-
-@app.post("/api/studio/equip")
+ uid=int(request.telegram_user['id']);tid=str((request.get_json(silent=True) or {}).get('theme_id',''))
+ if tid not in THEMES:return jsonify({'error':'Dizayn topilmadi'}),404
+ price=THEMES[tid]['price']
+ with db() as c:
+  if tid=='midnight' or c.execute('SELECT 1 FROM user_themes WHERE user_id=? AND theme_id=?',(uid,tid)).fetchone():return jsonify({'error':'Bu dizayn sizda bor'}),409
+  w=c.execute('SELECT coins FROM wallets WHERE user_id=?',(uid,)).fetchone()
+  if w['coins']<price:return jsonify({'error':'MC yetarli emas'}),400
+  now=NOW();c.execute('UPDATE wallets SET coins=coins-? WHERE user_id=?',(price,uid));c.execute('INSERT INTO user_themes(user_id,theme_id,purchased) VALUES(?,?,?)',(uid,tid,now));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,-price,'cosmetic',THEMES[tid]['name'],now))
+ return {'ok':True}
+@app.post('/api/studio/equip')
 def studio_equip():
-    uid=int(request.telegram_user["id"]); d=request.get_json(silent=True) or {}; tid=str(d.get("theme_id",""))
-    if tid not in THEMES: return jsonify({"error":"Dizayn topilmadi"}),404
-    with db() as c:
-        if tid!="midnight" and not c.execute("SELECT 1 FROM user_themes WHERE user_id=? AND theme_id=?",(uid,tid)).fetchone():
-            return jsonify({"error":"Avval dizaynni sotib oling"}),403
-        c.execute("INSERT INTO user_settings(user_id,active_theme) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET active_theme=excluded.active_theme",(uid,tid))
-    return jsonify({"ok":True,"active":tid})
+ uid=int(request.telegram_user['id']);tid=str((request.get_json(silent=True) or {}).get('theme_id',''))
+ if tid not in THEMES:return jsonify({'error':'Dizayn topilmadi'}),404
+ with db() as c:
+  if tid!='midnight' and not c.execute('SELECT 1 FROM user_themes WHERE user_id=? AND theme_id=?',(uid,tid)).fetchone():return jsonify({'error':'Avval sotib oling'}),403
+  c.execute('UPDATE user_settings SET active_theme=? WHERE user_id=?',(tid,uid))
+ return {'ok':True}
 
-@app.post("/telegram/webhook")
+@app.get('/api/cron/deliver-gifts')
+def cron_gifts():
+ if not CRON_SECRET or request.args.get('key')!=CRON_SECRET:return 'forbidden',403
+ return jsonify({'ok':True,'delivered':deliver_due_gifts()})
+
+@app.post('/telegram/webhook')
 def webhook():
-    if WEBHOOK_SECRET and request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
-        return "forbidden",403
-    update=request.get_json(silent=True) or {}
-    if "message" in update: handle_message(update["message"])
-    return "ok"
+ if WEBHOOK_SECRET and request.headers.get('X-Telegram-Bot-Api-Secret-Token')!=WEBHOOK_SECRET:return 'forbidden',403
+ update=request.get_json(silent=True) or {}
+ if 'message' in update:
+  m=update['message'];chat=m.get('chat',{}).get('id');u=m.get('from',{});uid=u.get('id');name=u.get('first_name','Do‘st');text=(m.get('text') or '').strip()
+  if chat and uid:
+   with db() as c:
+    is_new=not c.execute('SELECT 1 FROM users WHERE id=?',(uid,)).fetchone()
+    c.execute('INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)',(uid,name,u.get('username'),NOW()))
+    c.execute('UPDATE users SET name=?,username=? WHERE id=?',(name,u.get('username'),uid))
+    c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+   if text.startswith('/start'):
+    parts=text.split(maxsplit=1)
+    if len(parts)>1 and parts[1].startswith('ref_'):
+     try:
+      inviter=int(parts[1][4:])
+      if inviter!=uid and is_new:
+       with db() as c:
+        c.execute('INSERT OR IGNORE INTO referrals(inviter_id,invitee_id,created) VALUES(?,?,?)',(inviter,uid,NOW()))
+        if c.execute('SELECT changes()').fetchone()[0]:
+         c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,));c.execute('UPDATE wallets SET coins=coins+50 WHERE user_id=?',(inviter,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,50,'referral','Do‘st taklif qilgani uchun bonus',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral bonusi','Yangi do‘stingiz uchun 50 MC oldingiz!',NOW()))
+     except ValueError:pass
+    send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 1.2 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
+   elif text in ('/help','❓ Yordam'):send(chat,'UZNEXT yordam: Mini App orqali sovg‘a yuboring, MC boshqaring, yangiliklarni o‘qing va vazifalarda qatnashing.')
+ deliver_due_gifts()
+ return 'ok'
 
-if __name__=="__main__":
-    app.run(host="0.0.0.0",port=int(os.environ.get("PORT",10000)))
+if __name__=='__main__':app.run(host='0.0.0.0',port=int(os.environ.get('PORT',10000)))

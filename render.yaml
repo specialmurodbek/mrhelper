@@ -13,3 +13,7 @@ services:
         sync: false
       - key: BOT_USERNAME
         sync: false
+      - key: REQUIRED_CHANNELS
+        sync: false
+      - key: CRON_SECRET
+        sync: false
