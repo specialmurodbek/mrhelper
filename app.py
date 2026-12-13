@@ -5,7 +5,7 @@ import requests
 
 app = Flask(__name__, static_folder='webapp', static_url_path='')
 BOT_TOKEN=os.environ.get('BOT_TOKEN','')
-BOT_USERNAME=os.environ.get('BOT_USERNAME','').lstrip('@')
+BOT_USERNAME=os.environ.get('BOT_USERNAME','uznextlifebot').lstrip('@') or 'uznextlifebot'
 WEBAPP_URL=os.environ.get('WEBAPP_URL',os.environ.get('RENDER_EXTERNAL_URL','')).rstrip('/')
 ADMIN_IDS={int(x) for x in os.environ.get('ADMIN_IDS','').split(',') if x.strip().isdigit()}
 ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME','ikhtiyorov_M').lstrip('@').lower()
@@ -497,7 +497,7 @@ def webhook():
     if len(parts)>1 and parts[1].startswith('ref_'):
      try:
       inviter=int(parts[1][4:])
-      if inviter!=uid and is_new:
+      if inviter!=uid:
        with db() as c:
         c.execute('INSERT OR IGNORE INTO referrals(inviter_id,invitee_id,created) VALUES(?,?,?)',(inviter,uid,NOW()))
         if c.execute('SELECT changes()').fetchone()[0]:
