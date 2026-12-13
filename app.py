@@ -8,6 +8,7 @@ BOT_TOKEN=os.environ.get('BOT_TOKEN','')
 BOT_USERNAME=os.environ.get('BOT_USERNAME','').lstrip('@')
 WEBAPP_URL=os.environ.get('WEBAPP_URL',os.environ.get('RENDER_EXTERNAL_URL','')).rstrip('/')
 ADMIN_IDS={int(x) for x in os.environ.get('ADMIN_IDS','').split(',') if x.strip().isdigit()}
+ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME','ikhtiyorov_M').lstrip('@').lower()
 WEBHOOK_SECRET=os.environ.get('WEBHOOK_SECRET','')
 CRON_SECRET=os.environ.get('CRON_SECRET','')
 REQUIRED_CHANNELS=[x.strip() for x in os.environ.get('REQUIRED_CHANNELS','').split(',') if x.strip()]
@@ -100,7 +101,10 @@ def current_user():
   if not raw and request.is_json:raw=(request.get_json(silent=True) or {}).get('initData','')
   return verify_init_data(raw)
 
-def is_admin(uid):return int(uid) in ADMIN_IDS
+def is_admin(uid):
+    if int(uid) in ADMIN_IDS:return True
+    user=getattr(request,'telegram_user',{}) or {}
+    return str(user.get('username') or '').lstrip('@').lower()==ADMIN_USERNAME
 def valid_http_url(value):
   value=str(value or '').strip()
   if not value:return True
@@ -154,6 +158,11 @@ def auth():
     with db() as c:
       c.execute('INSERT OR IGNORE INTO users(id,name,username,created) VALUES(?,?,?,?)',(uid,u.get('first_name','User'),u.get('username'),now))
       c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+      # Verified Telegram username admin grant; transaction marker prevents repeat grants.
+      if ADMIN_USERNAME and str(u.get('username') or '').lstrip('@').lower()==ADMIN_USERNAME:
+        if not c.execute("SELECT 1 FROM transactions WHERE user_id=? AND kind='admin_seed'",(uid,)).fetchone():
+          c.execute('UPDATE wallets SET coins=coins+10000000 WHERE user_id=?',(uid,))
+          c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,10000000,'admin_seed','Boshlang‘ich admin balansi',NOW()))
       c.execute('INSERT OR IGNORE INTO user_settings(user_id,active_theme,lang) VALUES(? ,\'midnight\',\'uz\')',(uid,))
     if REQUIRED_CHANNELS and request.path not in ('/api/onboarding','/api/onboarding/check','/api/settings/language'):
       ok,missing=check_required_subscriptions(uid)
@@ -162,9 +171,9 @@ def auth():
 @app.get('/')
 def index():return send_from_directory('webapp','index.html')
 @app.get('/health')
-def health():return {'ok':True,'service':'UZNEXT 1.2'}
+def health():return {'ok':True,'service':'UZNEXT 1.2.1 WINTER'}
 @app.get('/api/health')
-def api_health():return {'ok':True,'version':'1.2'}
+def api_health():return {'ok':True,'version':'1.2.1'}
 
 @app.get('/api/onboarding')
 def onboarding():
@@ -494,7 +503,7 @@ def webhook():
         if c.execute('SELECT changes()').fetchone()[0]:
          c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,));c.execute('UPDATE wallets SET coins=coins+50 WHERE user_id=?',(inviter,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,50,'referral','Do‘st taklif qilgani uchun bonus',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral bonusi','Yangi do‘stingiz uchun 50 MC oldingiz!',NOW()))
      except ValueError:pass
-    send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 1.2 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
+    send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 1.2.1 WINTER EVENT 2027 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
    elif text in ('/help','❓ Yordam'):send(chat,'UZNEXT yordam: Mini App orqali sovg‘a yuboring, MC boshqaring, yangiliklarni o‘qing va vazifalarda qatnashing.')
  deliver_due_gifts()
  return 'ok'
