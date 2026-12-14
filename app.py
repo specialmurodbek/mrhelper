@@ -48,6 +48,15 @@ def init_db():
     CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,done INTEGER DEFAULT 0,created INTEGER);
     CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS habit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,habit_id INTEGER NOT NULL,user_id INTEGER NOT NULL,day TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(habit_id,user_id,day));
+    CREATE TABLE IF NOT EXISTS wellness_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,day TEXT NOT NULL,water INTEGER NOT NULL DEFAULT 0,sleep REAL NOT NULL DEFAULT 0,mood TEXT NOT NULL DEFAULT '',activity INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',UNIQUE(user_id,day));
+    CREATE TABLE IF NOT EXISTS trips(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,title TEXT NOT NULL,destination TEXT NOT NULL DEFAULT '',start_date TEXT NOT NULL DEFAULT '',end_date TEXT NOT NULL DEFAULT '',budget REAL NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS vault_notes(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS creator_ideas(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,title TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'idea',body TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS arena_challenges(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',completed INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL,completed_at INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS edu_profiles(user_id INTEGER PRIMARY KEY,role TEXT NOT NULL,child_username TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS edu_links(id INTEGER PRIMARY KEY AUTOINCREMENT,parent_id INTEGER NOT NULL,student_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,UNIQUE(parent_id,student_id));
+    CREATE TABLE IF NOT EXISTS edu_schedule(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,weekday INTEGER NOT NULL,subject TEXT NOT NULL,start_time TEXT NOT NULL,end_time TEXT NOT NULL DEFAULT '',room TEXT NOT NULL DEFAULT '',teacher TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS edu_homework(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,subject TEXT NOT NULL,title TEXT NOT NULL,due TEXT NOT NULL DEFAULT '',done INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS finance(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,kind TEXT,amount REAL,note TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY,coins INTEGER NOT NULL DEFAULT 0);
@@ -271,6 +280,184 @@ def delete_habit():
   cur=c.execute('DELETE FROM habits WHERE id=? AND user_id=?',(hid,uid))
   if not cur.rowcount:return jsonify({'error':'Odat topilmadi'}),404
   c.execute('DELETE FROM habit_logs WHERE habit_id=? AND user_id=?',(hid,uid))
+ return {'ok':True}
+
+
+@app.get('/api/wellness')
+def wellness_data():
+ uid=int(request.telegram_user['id']);day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
+ with db() as c:
+  row=c.execute('SELECT * FROM wellness_logs WHERE user_id=? AND day=?',(uid,day)).fetchone()
+  history=[dict(x) for x in c.execute('SELECT day,water,sleep,mood,activity FROM wellness_logs WHERE user_id=? ORDER BY day DESC LIMIT 7',(uid,))]
+ return jsonify({'today':dict(row) if row else {'day':day,'water':0,'sleep':0,'mood':'','activity':0,'note':''},'history':history})
+@app.post('/api/wellness')
+def wellness_save():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
+ try:
+  water=max(0,min(30,int(d.get('water',0))));sleep=max(0,min(24,float(d.get('sleep',0))));activity=max(0,min(1440,int(d.get('activity',0))))
+ except (TypeError,ValueError):return jsonify({'error':'Kiritilgan qiymat noto‘g‘ri'}),400
+ mood=str(d.get('mood',''))[:20];note=str(d.get('note','')).strip()[:250]
+ with db() as c:c.execute('INSERT INTO wellness_logs(user_id,day,water,sleep,mood,activity,note) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,day) DO UPDATE SET water=excluded.water,sleep=excluded.sleep,mood=excluded.mood,activity=excluded.activity,note=excluded.note',(uid,day,water,sleep,mood,activity,note))
+ return {'ok':True,'day':day}
+
+@app.get('/api/trips')
+def trips_list():
+ uid=int(request.telegram_user['id'])
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT * FROM trips WHERE user_id=? ORDER BY start_date,id DESC',(uid,))]
+ return jsonify({'trips':rows})
+@app.post('/api/trips')
+def trips_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip();dest=str(d.get('destination','')).strip()
+ if not title or len(title)>100 or len(dest)>120:return jsonify({'error':'Safar nomi va manzilni tekshiring'}),400
+ try:budget=max(0,min(1e12,float(d.get('budget',0))))
+ except (TypeError,ValueError):return jsonify({'error':'Budjet noto‘g‘ri'}),400
+ start=str(d.get('start_date',''))[:10];end=str(d.get('end_date',''))[:10]
+ if start and end and end<start:return jsonify({'error':'Tugash sanasi boshlanishidan oldin bo‘lmasin'}),400
+ with db() as c:c.execute('INSERT INTO trips(user_id,title,destination,start_date,end_date,budget,note,created) VALUES(?,?,?,?,?,?,?,?)',(uid,title,dest,start,end,budget,str(d.get('note',''))[:500],NOW()))
+ return {'ok':True}
+@app.post('/api/trips/delete')
+def trips_delete():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:cur=c.execute('DELETE FROM trips WHERE id=? AND user_id=?',(int(d.get('id',0)),uid))
+ if not cur.rowcount:return jsonify({'error':'Safar topilmadi'}),404
+ return {'ok':True}
+
+@app.get('/api/vault')
+def vault_list():
+ uid=int(request.telegram_user['id'])
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT id,title,body,created,updated FROM vault_notes WHERE user_id=? ORDER BY updated DESC',(uid,))]
+ return jsonify({'notes':rows})
+@app.post('/api/vault')
+def vault_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip();body=str(d.get('body','')).strip()
+ if not title or len(title)>100 or len(body)>5000:return jsonify({'error':'Sarlavha yoki matn hajmini tekshiring'}),400
+ with db() as c:c.execute('INSERT INTO vault_notes(user_id,title,body,created,updated) VALUES(?,?,?,?,?)',(uid,title,body,NOW(),NOW()))
+ return {'ok':True}
+@app.post('/api/vault/delete')
+def vault_delete():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:cur=c.execute('DELETE FROM vault_notes WHERE id=? AND user_id=?',(int(d.get('id',0)),uid))
+ if not cur.rowcount:return jsonify({'error':'Yozuv topilmadi'}),404
+ return {'ok':True}
+
+@app.get('/api/creator')
+def creator_list():
+ uid=int(request.telegram_user['id'])
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT * FROM creator_ideas WHERE user_id=? ORDER BY id DESC',(uid,))]
+ return jsonify({'ideas':rows})
+@app.post('/api/creator')
+def creator_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip();body=str(d.get('body','')).strip();kind=str(d.get('kind','idea'))[:20]
+ if not title or len(title)>120 or len(body)>3000:return jsonify({'error':'Sarlavha yoki matn hajmini tekshiring'}),400
+ with db() as c:c.execute('INSERT INTO creator_ideas(user_id,title,kind,body,created) VALUES(?,?,?,?,?)',(uid,title,kind,body,NOW()))
+ return {'ok':True}
+@app.post('/api/creator/delete')
+def creator_delete():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:cur=c.execute('DELETE FROM creator_ideas WHERE id=? AND user_id=?',(int(d.get('id',0)),uid))
+ if not cur.rowcount:return jsonify({'error':'G‘oya topilmadi'}),404
+ return {'ok':True}
+
+@app.get('/api/arena')
+def arena_list():
+ uid=int(request.telegram_user['id'])
+ with db() as c:rows=[dict(x) for x in c.execute('SELECT * FROM arena_challenges WHERE user_id=? ORDER BY completed,id DESC',(uid,))]
+ return jsonify({'challenges':rows,'completed':sum(x['completed'] for x in rows),'total':len(rows)})
+@app.post('/api/arena')
+def arena_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip()
+ if not title or len(title)>100:return jsonify({'error':'Challenge nomini kiriting'}),400
+ with db() as c:c.execute('INSERT INTO arena_challenges(user_id,title,description,created) VALUES(?,?,?,?)',(uid,title,str(d.get('description',''))[:250],NOW()))
+ return {'ok':True}
+@app.post('/api/arena/toggle')
+def arena_toggle():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};cid=int(d.get('id',0))
+ with db() as c:
+  row=c.execute('SELECT completed FROM arena_challenges WHERE id=? AND user_id=?',(cid,uid)).fetchone()
+  if not row:return jsonify({'error':'Challenge topilmadi'}),404
+  done=not bool(row['completed']);c.execute('UPDATE arena_challenges SET completed=?,completed_at=? WHERE id=? AND user_id=?',(int(done),NOW() if done else 0,cid,uid))
+ return {'ok':True,'completed':done}
+@app.post('/api/arena/delete')
+def arena_delete():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:cur=c.execute('DELETE FROM arena_challenges WHERE id=? AND user_id=?',(int(d.get('id',0)),uid))
+ if not cur.rowcount:return jsonify({'error':'Challenge topilmadi'}),404
+ return {'ok':True}
+
+@app.get('/api/edu')
+def edu_data():
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  profile=c.execute('SELECT * FROM edu_profiles WHERE user_id=?',(uid,)).fetchone()
+  links=[dict(x) for x in c.execute("SELECT l.id,l.status,u.username,u.name FROM edu_links l JOIN users u ON u.id=l.student_id WHERE l.parent_id=? AND l.status='accepted'",(uid,))]
+  pending=[dict(x) for x in c.execute("SELECT l.id,l.status,u.username,u.name FROM edu_links l JOIN users u ON u.id=l.parent_id WHERE l.student_id=? AND l.status='pending'",(uid,))]
+  students=[uid]+[x['student_id'] for x in c.execute("SELECT student_id FROM edu_links WHERE parent_id=? AND status='accepted'",(uid,))]
+  schedules=[];homework=[]
+  if profile and profile['role']=='student':
+   schedules=[dict(x) for x in c.execute('SELECT * FROM edu_schedule WHERE user_id=? ORDER BY weekday,start_time',(uid,))]
+   homework=[dict(x) for x in c.execute('SELECT * FROM edu_homework WHERE user_id=? ORDER BY done,due',(uid,))]
+  elif profile and profile['role']=='parent':
+   for sid in students[1:]:
+    schedules += [dict(x) for x in c.execute('SELECT * FROM edu_schedule WHERE user_id=? ORDER BY weekday,start_time',(sid,))]
+    homework += [dict(x) for x in c.execute('SELECT * FROM edu_homework WHERE user_id=? ORDER BY done,due',(sid,))]
+ return jsonify({'profile':dict(profile) if profile else None,'links':links,'pending':pending,'schedule':schedules,'homework':homework})
+@app.post('/api/edu/profile')
+def edu_profile_save():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};role=str(d.get('role',''))
+ if role not in ('student','parent','guest'):return jsonify({'error':'Rol noto‘g‘ri'}),400
+ with db() as c:c.execute('INSERT INTO edu_profiles(user_id,role,updated) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,updated=excluded.updated',(uid,role,NOW()))
+ return {'ok':True}
+@app.post('/api/edu/link')
+def edu_link_request():
+ uid=int(request.telegram_user['id']);username=str((request.get_json(silent=True) or {}).get('username','')).strip().lstrip('@').lower()
+ if not username or len(username)>64:return jsonify({'error':'Farzandingiz Telegram usernameini kiriting'}),400
+ with db() as c:
+  target=c.execute('SELECT id FROM users WHERE lower(username)=?',(username,)).fetchone()
+  if not target:return jsonify({'error':'Bu foydalanuvchi hali UZNEXT botini ochmagan. Avval botni ishga tushirsin.'}),404
+  if int(target['id'])==uid:return jsonify({'error':'O‘zingizni bog‘lay olmaysiz'}),400
+  try:c.execute("INSERT INTO edu_links(parent_id,student_id,status,created) VALUES(?,?,'pending',?)",(uid,int(target['id']),NOW()))
+  except sqlite3.IntegrityError:
+   c.execute("UPDATE edu_links SET status='pending',created=? WHERE parent_id=? AND student_id=?",(NOW(),uid,int(target['id'])))
+  c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(int(target['id']),'Ota-ona bog‘lanish so‘rovi','Telegramdagi UZNEXT EDU bo‘limida so‘rovni tasdiqlang yoki rad eting.',NOW()))
+ return {'ok':True}
+@app.post('/api/edu/link/respond')
+def edu_link_respond():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};lid=int(d.get('id',0));approve=bool(d.get('approve'))
+ with db() as c:
+  row=c.execute("SELECT parent_id FROM edu_links WHERE id=? AND student_id=? AND status='pending'",(lid,uid)).fetchone()
+  if not row:return jsonify({'error':'So‘rov topilmadi'}),404
+  c.execute('UPDATE edu_links SET status=? WHERE id=?',('accepted' if approve else 'rejected',lid))
+  c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(row['parent_id'],'EDU bog‘lanish javobi','Farzand so‘rovni '+('tasdiqladi.' if approve else 'rad etdi.'),NOW()))
+ return {'ok':True}
+@app.post('/api/edu/schedule')
+def edu_schedule_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:
+  profile=c.execute('SELECT role FROM edu_profiles WHERE user_id=?',(uid,)).fetchone()
+  if not profile or profile['role']!='student':return jsonify({'error':'Dars jadvalini faqat o‘quvchi o‘z profiliga qo‘sha oladi'}),403
+  try:weekday=int(d.get('weekday',0))
+  except (TypeError,ValueError):return jsonify({'error':'Hafta kuni noto‘g‘ri'}),400
+  subject=str(d.get('subject','')).strip();start=str(d.get('start_time',''))[:5];end=str(d.get('end_time',''))[:5]
+  if weekday not in range(7) or not subject or len(subject)>80 or len(start)!=5:return jsonify({'error':'Fan yoki vaqt noto‘g‘ri'}),400
+  c.execute('INSERT INTO edu_schedule(user_id,weekday,subject,start_time,end_time,room,teacher) VALUES(?,?,?,?,?,?,?)',(uid,weekday,subject,start,end,str(d.get('room',''))[:40],str(d.get('teacher',''))[:80]))
+ return {'ok':True}
+@app.post('/api/edu/homework')
+def edu_homework_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:
+  profile=c.execute('SELECT role FROM edu_profiles WHERE user_id=?',(uid,)).fetchone()
+  if not profile or profile['role']!='student':return jsonify({'error':'Uy vazifasini faqat o‘quvchi o‘z profiliga qo‘sha oladi'}),403
+  subject=str(d.get('subject','')).strip();title=str(d.get('title','')).strip()
+  if not subject or not title or len(subject)>80 or len(title)>200:return jsonify({'error':'Fan va vazifani kiriting'}),400
+  c.execute('INSERT INTO edu_homework(user_id,subject,title,due,created) VALUES(?,?,?,?,?)',(uid,subject,title,str(d.get('due',''))[:20],NOW()))
+ return {'ok':True}
+@app.post('/api/edu/homework/toggle')
+def edu_homework_toggle():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};hid=int(d.get('id',0))
+ with db() as c:
+  row=c.execute('SELECT done FROM edu_homework WHERE id=? AND user_id=?',(hid,uid)).fetchone()
+  if not row:return jsonify({'error':'Vazifa topilmadi'}),404
+  c.execute('UPDATE edu_homework SET done=? WHERE id=? AND user_id=?',(0 if row['done'] else 1,hid,uid))
  return {'ok':True}
 
 @app.post('/api/finance')
