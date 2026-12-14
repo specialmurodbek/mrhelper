@@ -506,7 +506,9 @@ def admin_wallet():
 def set_language():
  uid=int(request.telegram_user['id']);lang=(request.get_json(silent=True) or {}).get('lang')
  if lang not in ('uz','ru','en'):return jsonify({'error':'Til tanlanmadi'}),400
- with db() as c:c.execute('UPDATE user_settings SET lang=? WHERE user_id=?',(lang,uid))
+ with db() as c:
+  c.execute('UPDATE user_settings SET lang=? WHERE user_id=?',(lang,uid))
+  if not REQUIRED_CHANNELS:c.execute('INSERT INTO user_access(user_id,checked,allowed) VALUES(?,?,1) ON CONFLICT(user_id) DO UPDATE SET checked=excluded.checked,allowed=1',(uid,NOW()))
  return {'ok':True}
 
 THEMES={'midnight':{'name':'Midnight Purple','price':0,'colors':['#090711','#8b5cf6','#c4b5fd']},'ocean':{'name':'Deep Ocean','price':80,'colors':['#07131e','#0ea5e9','#7dd3fc']},'emerald':{'name':'Emerald Night','price':120,'colors':['#071710','#10b981','#6ee7b7']},'sunset':{'name':'Royal Sunset','price':150,'colors':['#1b0c18','#ec4899','#f9a8d4']},'gold':{'name':'Black Gold','price':200,'colors':['#17130a','#d4a84f','#f5df9b']}}
