@@ -47,6 +47,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT,username TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,done INTEGER DEFAULT 0,created INTEGER);
     CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
+    CREATE TABLE IF NOT EXISTS habit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,habit_id INTEGER NOT NULL,user_id INTEGER NOT NULL,day TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(habit_id,user_id,day));
     CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS finance(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,kind TEXT,amount REAL,note TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY,coins INTEGER NOT NULL DEFAULT 0);
@@ -215,6 +216,63 @@ def toggle_task():
   if not row:return jsonify({'error':'Vazifa topilmadi'}),404
   done=0 if row['done'] else 1;c.execute('UPDATE tasks SET done=? WHERE id=? AND user_id=?',(done,tid,uid))
  return {'ok':True,'done':bool(done)}
+@app.get('/api/life')
+def life_data():
+ uid=int(request.telegram_user['id']);today=time.strftime('%Y-%m-%d',time.gmtime(NOW()))
+ with db() as c:
+  goals=[dict(x) for x in c.execute('SELECT id,title,created FROM goals WHERE user_id=? ORDER BY id DESC',(uid,))]
+  habits=[dict(x) for x in c.execute('SELECT id,title,created FROM habits WHERE user_id=? ORDER BY id DESC',(uid,))]
+  done={int(x['habit_id']) for x in c.execute('SELECT habit_id FROM habit_logs WHERE user_id=? AND day=?',(uid,today))}
+ return jsonify({'goals':goals,'habits':habits,'habit_done':list(done),'day':today})
+
+@app.post('/api/goals')
+def create_goal():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip()
+ if not title or len(title)>120:return jsonify({'error':'Maqsad nomi 1–120 belgi bo‘lsin'}),400
+ with db() as c:c.execute('INSERT INTO goals(user_id,title,created) VALUES(?,?,?)',(uid,title,NOW()))
+ return {'ok':True}
+
+@app.post('/api/goals/delete')
+def delete_goal():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ try:gid=int(d.get('id',0))
+ except (TypeError,ValueError):return jsonify({'error':'Maqsad ID noto‘g‘ri'}),400
+ with db() as c:
+  cur=c.execute('DELETE FROM goals WHERE id=? AND user_id=?',(gid,uid))
+  if not cur.rowcount:return jsonify({'error':'Maqsad topilmadi'}),404
+ return {'ok':True}
+
+@app.post('/api/habits')
+def create_habit():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};title=str(d.get('title','')).strip()
+ if not title or len(title)>100:return jsonify({'error':'Odat nomi 1–100 belgi bo‘lsin'}),400
+ with db() as c:c.execute('INSERT INTO habits(user_id,title,created) VALUES(?,?,?)',(uid,title,NOW()))
+ return {'ok':True}
+
+@app.post('/api/habits/toggle')
+def toggle_habit():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ try:hid=int(d.get('id',0))
+ except (TypeError,ValueError):return jsonify({'error':'Odat ID noto‘g‘ri'}),400
+ day=time.strftime('%Y-%m-%d',time.gmtime(NOW()))
+ with db() as c:
+  if not c.execute('SELECT 1 FROM habits WHERE id=? AND user_id=?',(hid,uid)).fetchone():return jsonify({'error':'Odat topilmadi'}),404
+  exists=c.execute('SELECT 1 FROM habit_logs WHERE habit_id=? AND user_id=? AND day=?',(hid,uid,day)).fetchone()
+  if exists:c.execute('DELETE FROM habit_logs WHERE habit_id=? AND user_id=? AND day=?',(hid,uid,day))
+  else:c.execute('INSERT INTO habit_logs(habit_id,user_id,day,created) VALUES(?,?,?,?)',(hid,uid,day,NOW()))
+ return {'ok':True,'done':not bool(exists)}
+
+@app.post('/api/habits/delete')
+def delete_habit():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ try:hid=int(d.get('id',0))
+ except (TypeError,ValueError):return jsonify({'error':'Odat ID noto‘g‘ri'}),400
+ with db() as c:
+  cur=c.execute('DELETE FROM habits WHERE id=? AND user_id=?',(hid,uid))
+  if not cur.rowcount:return jsonify({'error':'Odat topilmadi'}),404
+  c.execute('DELETE FROM habit_logs WHERE habit_id=? AND user_id=?',(hid,uid))
+ return {'ok':True}
+
 @app.post('/api/finance')
 def add_finance():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
