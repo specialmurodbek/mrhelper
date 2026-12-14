@@ -218,7 +218,7 @@ def toggle_task():
  return {'ok':True,'done':bool(done)}
 @app.get('/api/life')
 def life_data():
- uid=int(request.telegram_user['id']);today=time.strftime('%Y-%m-%d',time.gmtime(NOW()))
+ uid=int(request.telegram_user['id']);today=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
  with db() as c:
   goals=[dict(x) for x in c.execute('SELECT id,title,created FROM goals WHERE user_id=? ORDER BY id DESC',(uid,))]
   habits=[dict(x) for x in c.execute('SELECT id,title,created FROM habits WHERE user_id=? ORDER BY id DESC',(uid,))]
@@ -254,7 +254,7 @@ def toggle_habit():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
  try:hid=int(d.get('id',0))
  except (TypeError,ValueError):return jsonify({'error':'Odat ID noto‘g‘ri'}),400
- day=time.strftime('%Y-%m-%d',time.gmtime(NOW()))
+ day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
  with db() as c:
   if not c.execute('SELECT 1 FROM habits WHERE id=? AND user_id=?',(hid,uid)).fetchone():return jsonify({'error':'Odat topilmadi'}),404
   exists=c.execute('SELECT 1 FROM habit_logs WHERE habit_id=? AND user_id=? AND day=?',(hid,uid,day)).fetchone()
