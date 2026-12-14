@@ -57,6 +57,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS edu_links(id INTEGER PRIMARY KEY AUTOINCREMENT,parent_id INTEGER NOT NULL,student_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL,UNIQUE(parent_id,student_id));
     CREATE TABLE IF NOT EXISTS edu_schedule(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,weekday INTEGER NOT NULL,subject TEXT NOT NULL,start_time TEXT NOT NULL,end_time TEXT NOT NULL DEFAULT '',room TEXT NOT NULL DEFAULT '',teacher TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS edu_homework(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,subject TEXT NOT NULL,title TEXT NOT NULL,due TEXT NOT NULL DEFAULT '',done INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS edu_grades(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,subject TEXT NOT NULL,score REAL NOT NULL,term TEXT NOT NULL DEFAULT '',note TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,title TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS finance(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER,kind TEXT,amount REAL,note TEXT,created INTEGER);
     CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY,coins INTEGER NOT NULL DEFAULT 0);
@@ -392,15 +393,17 @@ def edu_data():
   links=[dict(x) for x in c.execute("SELECT l.id,l.status,u.username,u.name FROM edu_links l JOIN users u ON u.id=l.student_id WHERE l.parent_id=? AND l.status='accepted'",(uid,))]
   pending=[dict(x) for x in c.execute("SELECT l.id,l.status,u.username,u.name FROM edu_links l JOIN users u ON u.id=l.parent_id WHERE l.student_id=? AND l.status='pending'",(uid,))]
   students=[uid]+[x['student_id'] for x in c.execute("SELECT student_id FROM edu_links WHERE parent_id=? AND status='accepted'",(uid,))]
-  schedules=[];homework=[]
+  schedules=[];homework=[];grades=[]
   if profile and profile['role']=='student':
    schedules=[dict(x) for x in c.execute('SELECT * FROM edu_schedule WHERE user_id=? ORDER BY weekday,start_time',(uid,))]
    homework=[dict(x) for x in c.execute('SELECT * FROM edu_homework WHERE user_id=? ORDER BY done,due',(uid,))]
+   grades=[dict(x) for x in c.execute('SELECT * FROM edu_grades WHERE user_id=? ORDER BY id DESC',(uid,))]
   elif profile and profile['role']=='parent':
    for sid in students[1:]:
     schedules += [dict(x) for x in c.execute('SELECT * FROM edu_schedule WHERE user_id=? ORDER BY weekday,start_time',(sid,))]
     homework += [dict(x) for x in c.execute('SELECT * FROM edu_homework WHERE user_id=? ORDER BY done,due',(sid,))]
- return jsonify({'profile':dict(profile) if profile else None,'links':links,'pending':pending,'schedule':schedules,'homework':homework})
+    grades += [dict(x) for x in c.execute('SELECT * FROM edu_grades WHERE user_id=? ORDER BY id DESC',(sid,))]
+ return jsonify({'profile':dict(profile) if profile else None,'links':links,'pending':pending,'schedule':schedules,'homework':homework,'grades':grades})
 @app.post('/api/edu/profile')
 def edu_profile_save():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};role=str(d.get('role',''))
@@ -455,6 +458,20 @@ def edu_homework_add():
   if not subject or not title or len(subject)>80 or len(title)>200:return jsonify({'error':'Fan va vazifani kiriting'}),400
   c.execute('INSERT INTO edu_homework(user_id,subject,title,due,created) VALUES(?,?,?,?,?)',(uid,subject,title,str(d.get('due',''))[:20],NOW()))
  return {'ok':True}
+
+@app.post('/api/edu/grades')
+def edu_grade_add():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ with db() as c:
+  profile=c.execute('SELECT role FROM edu_profiles WHERE user_id=?',(uid,)).fetchone()
+  if not profile or profile['role']!='student':return jsonify({'error':'Bahoni faqat o‘quvchi o‘z profiliga qo‘sha oladi'}),403
+  subject=str(d.get('subject','')).strip();term=str(d.get('term','')).strip()
+  try:score=float(d.get('score',-1))
+  except (TypeError,ValueError):return jsonify({'error':'Baho noto‘g‘ri'}),400
+  if not subject or len(subject)>80 or score<0 or score>100:return jsonify({'error':'Fan yoki baho noto‘g‘ri (0–100)'}),400
+  c.execute('INSERT INTO edu_grades(user_id,subject,score,term,note,created) VALUES(?,?,?,?,?,?)',(uid,subject,score,term[:40],str(d.get('note',''))[:150],NOW()))
+ return {'ok':True}
+
 @app.post('/api/edu/homework/toggle')
 def edu_homework_toggle():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};hid=int(d.get('id',0))
