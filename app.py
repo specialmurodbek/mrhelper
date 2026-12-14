@@ -404,7 +404,7 @@ def edu_data():
 @app.post('/api/edu/profile')
 def edu_profile_save():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};role=str(d.get('role',''))
- if role not in ('student','parent','guest'):return jsonify({'error':'Rol noto‘g‘ri'}),400
+ if role not in ('student','parent','guest','regular'):return jsonify({'error':'Rol noto‘g‘ri'}),400
  with db() as c:c.execute('INSERT INTO edu_profiles(user_id,role,updated) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,updated=excluded.updated',(uid,role,NOW()))
  return {'ok':True}
 @app.post('/api/edu/link')
