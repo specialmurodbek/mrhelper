@@ -178,8 +178,11 @@ def api_health():return {'ok':True,'version':'1.2.1'}
 @app.get('/api/onboarding')
 def onboarding():
  uid=int(request.telegram_user['id']);ok,missing=check_required_subscriptions(uid)
- with db() as c:lang=c.execute('SELECT lang FROM user_settings WHERE user_id=?',(uid,)).fetchone()['lang']
- return jsonify({'ok':ok,'lang':lang,'required':[{'name':x,'url':('https://t.me/'+x.lstrip('@')) if x.startswith('@') else ''} for x in REQUIRED_CHANNELS],'missing':missing,'user':request.telegram_user})
+ with db() as c:
+  lang=c.execute('SELECT lang FROM user_settings WHERE user_id=?',(uid,)).fetchone()['lang']
+  access=c.execute('SELECT allowed FROM user_access WHERE user_id=?',(uid,)).fetchone()
+ completed=(not REQUIRED_CHANNELS) or bool(access and access['allowed'] and ok)
+ return jsonify({'ok':ok,'completed':completed,'lang':lang,'required':[{'name':x,'url':('https://t.me/'+x.lstrip('@')) if x.startswith('@') else ''} for x in REQUIRED_CHANNELS],'missing':missing,'user':request.telegram_user})
 @app.post('/api/onboarding/check')
 def onboarding_check():
  uid=int(request.telegram_user['id']);ok,missing=check_required_subscriptions(uid)
