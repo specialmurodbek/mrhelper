@@ -412,6 +412,8 @@ def edu_link_request():
  uid=int(request.telegram_user['id']);username=str((request.get_json(silent=True) or {}).get('username','')).strip().lstrip('@').lower()
  if not username or len(username)>64:return jsonify({'error':'Farzandingiz Telegram usernameini kiriting'}),400
  with db() as c:
+  profile=c.execute('SELECT role FROM edu_profiles WHERE user_id=?',(uid,)).fetchone()
+  if not profile or profile['role']!='parent':return jsonify({'error':'Avval EDU profilida Ota-ona rolini tanlang'}),403
   target=c.execute('SELECT id FROM users WHERE lower(username)=?',(username,)).fetchone()
   if not target:return jsonify({'error':'Bu foydalanuvchi hali UZNEXT botini ochmagan. Avval botni ishga tushirsin.'}),404
   if int(target['id'])==uid:return jsonify({'error':'O‘zingizni bog‘lay olmaysiz'}),400
@@ -424,6 +426,8 @@ def edu_link_request():
 def edu_link_respond():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};lid=int(d.get('id',0));approve=bool(d.get('approve'))
  with db() as c:
+  profile=c.execute('SELECT role FROM edu_profiles WHERE user_id=?',(uid,)).fetchone()
+  if not profile or profile['role']!='student':return jsonify({'error':'Bog‘lanish so‘rovini faqat o‘quvchi tasdiqlaydi'}),403
   row=c.execute("SELECT parent_id FROM edu_links WHERE id=? AND student_id=? AND status='pending'",(lid,uid)).fetchone()
   if not row:return jsonify({'error':'So‘rov topilmadi'}),404
   c.execute('UPDATE edu_links SET status=? WHERE id=?',('accepted' if approve else 'rejected',lid))
