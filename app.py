@@ -214,6 +214,18 @@ def data():
   coins=c.execute('SELECT coins FROM wallets WHERE user_id=?',(uid,)).fetchone()['coins']
   tx=[dict(x) for x in c.execute('SELECT * FROM transactions WHERE user_id=? ORDER BY id DESC LIMIT 20',(uid,))]
   settings=dict(c.execute('SELECT * FROM user_settings WHERE user_id=?',(uid,)).fetchone())
+  referral=c.execute('SELECT inviter_id FROM referrals WHERE invitee_id=?',(uid,)).fetchone()
+  if referral:
+   earned=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND amount>0 AND kind NOT IN ('referral','referral_welcome','admin_seed')",(uid,)).fetchone()['n']
+   if earned>=10:
+    inviter=int(referral['inviter_id'])
+    try:
+     c.execute('INSERT INTO referral_activity_bonus(invitee_id,inviter_id,paid,created) VALUES(?,?,1,?)',(uid,inviter,NOW()))
+     c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,))
+     c.execute('UPDATE wallets SET coins=coins+5 WHERE user_id=?',(inviter,))
+     c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,5,'referral_activity','Taklif qilgan do‘stingiz 10 MC ishlab oldi',NOW()))
+     c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral faollik bonusi','Do‘stingiz faolligi uchun yana 5 MC oldingiz!',NOW()))
+    except sqlite3.IntegrityError:pass
  return jsonify({'tasks':tasks,'finance':finance,'coins':coins,'transactions':tx,'is_admin':is_admin(uid),'settings':settings})
 
 @app.post('/api/task')
