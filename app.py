@@ -186,9 +186,9 @@ def auth():
 @app.get('/')
 def index():return send_from_directory('webapp','index.html')
 @app.get('/health')
-def health():return {'ok':True,'service':'UZNEXT 1.2.1 WINTER'}
+def health():return {'ok':True,'service':'UZNEXT 2.0 WINTER'}
 @app.get('/api/health')
-def api_health():return {'ok':True,'version':'1.2.1'}
+def api_health():return {'ok':True,'version':'2.0'}
 
 @app.get('/api/onboarding')
 def onboarding():
@@ -854,7 +854,7 @@ def webhook():
          c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,));c.execute('UPDATE wallets SET coins=coins+50 WHERE user_id=?',(inviter,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,50,'referral','Do‘st taklif qilgani uchun bonus',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral bonusi','Yangi do‘stingiz uchun 50 MC oldingiz!',NOW()))
          c.execute('UPDATE wallets SET coins=coins+10 WHERE user_id=?',(uid,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,10,'referral_welcome','Referral orqali kirish bonusi',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,'Xush kelibsiz!','Do‘stingiz havolasi orqali kirganingiz uchun 10 MC oldingiz.',NOW()))
      except ValueError:pass
-    send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 1.2.1 WINTER EVENT 2027 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
+    send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 2.0 WINTER EVENT 2027 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
    elif text in ('/help','❓ Yordam'):send(chat,'UZNEXT yordam: Mini App orqali sovg‘a yuboring, MC boshqaring, yangiliklarni o‘qing va vazifalarda qatnashing.')
  deliver_due_gifts()
  return 'ok'
