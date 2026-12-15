@@ -65,6 +65,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS promo_codes(code TEXT PRIMARY KEY,reward INTEGER NOT NULL,usage_limit INTEGER NOT NULL,expires INTEGER NOT NULL,created_by INTEGER NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL,user_id INTEGER NOT NULL,created INTEGER NOT NULL,UNIQUE(code,user_id));
     CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL,invitee_id INTEGER NOT NULL UNIQUE,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS referral_activity_bonus(invitee_id INTEGER PRIMARY KEY,inviter_id INTEGER NOT NULL,paid INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL,theme_id TEXT NOT NULL,purchased INTEGER NOT NULL,PRIMARY KEY(user_id,theme_id));
     CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY,active_theme TEXT NOT NULL DEFAULT 'midnight',lang TEXT NOT NULL DEFAULT 'uz');
     CREATE TABLE IF NOT EXISTS gifts(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,price INTEGER NOT NULL,active INTEGER NOT NULL DEFAULT 1);
@@ -646,10 +647,38 @@ def notifications():
 def referral():
  uid=int(request.telegram_user['id'])
  with db() as c:
-  count=c.execute('SELECT COUNT(*) n FROM referrals WHERE inviter_id=?',(uid,)).fetchone()['n']
-  reward=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND kind='referral'",(uid,)).fetchone()['n']
+  invitees=[dict(x) for x in c.execute('SELECT u.id,u.name,u.username,r.created FROM referrals r JOIN users u ON u.id=r.invitee_id WHERE r.inviter_id=? ORDER BY r.created DESC',(uid,))]
+  for friend in invitees:
+   earned=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND amount>0 AND kind NOT IN ('referral','referral_welcome','admin_seed')",(friend['id'],)).fetchone()['n']
+   if earned>=10 and not c.execute('SELECT 1 FROM referral_activity_bonus WHERE invitee_id=?',(friend['id'],)).fetchone():
+    c.execute('INSERT INTO referral_activity_bonus(invitee_id,inviter_id,paid,created) VALUES(?,?,1,?)',(friend['id'],uid,NOW()))
+    c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+    c.execute('UPDATE wallets SET coins=coins+5 WHERE user_id=?',(uid,))
+    c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,5,'referral_activity','Taklif qilgan do‘stingiz 10 MC ishlab oldi',NOW()))
+    c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,'Referral faollik bonusi','Do‘stingiz faolligi uchun yana 5 MC oldingiz!',NOW()))
+  count=len(invitees)
+  reward=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND kind IN ('referral','referral_activity')",(uid,)).fetchone()['n']
+  for friend in invitees: friend['avatar']=f"/api/avatar/{friend['id']}"
  link=f'https://t.me/{BOT_USERNAME}?start=ref_{uid}' if BOT_USERNAME else ''
- return jsonify({'count':count,'reward':reward,'link':link,'bonus_per_friend':50})
+ return jsonify({'count':count,'reward':reward,'link':link,'bonus_per_friend':50,'activity_bonus':5,'friends':invitees})
+
+@app.get('/api/avatar/<int:friend_id>')
+def referral_avatar(friend_id):
+ uid=int(request.telegram_user['id'])
+ with db() as c: allowed=c.execute('SELECT 1 FROM referrals WHERE inviter_id=? AND invitee_id=?',(uid,friend_id)).fetchone()
+ if not allowed:return '',404
+ try:
+  photos=tg('getUserProfilePhotos',{'user_id':friend_id,'limit':1})
+  rows=(photos.get('result') or {}).get('photos') or []
+  if not rows:return '',404
+  meta=tg('getFile',{'file_id':rows[0][-1]['file_id']})
+  path=(meta.get('result') or {}).get('file_path')
+  if not path:return '',404
+  from flask import Response
+  img=requests.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{path}',timeout=12)
+  if not img.ok:return '',404
+  return Response(img.content,mimetype=img.headers.get('Content-Type','image/jpeg'),headers={'Cache-Control':'private, max-age=3600'})
+ except Exception:return '',404
 @app.post('/api/transfer')
 def transfer():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};username=str(d.get('username','')).strip().lstrip('@')
@@ -773,6 +802,7 @@ def webhook():
         c.execute('INSERT OR IGNORE INTO referrals(inviter_id,invitee_id,created) VALUES(?,?,?)',(inviter,uid,NOW()))
         if c.execute('SELECT changes()').fetchone()[0]:
          c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,));c.execute('UPDATE wallets SET coins=coins+50 WHERE user_id=?',(inviter,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,50,'referral','Do‘st taklif qilgani uchun bonus',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral bonusi','Yangi do‘stingiz uchun 50 MC oldingiz!',NOW()))
+         c.execute('UPDATE wallets SET coins=coins+10 WHERE user_id=?',(uid,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,10,'referral_welcome','Referral orqali kirish bonusi',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,'Xush kelibsiz!','Do‘stingiz havolasi orqali kirganingiz uchun 10 MC oldingiz.',NOW()))
      except ValueError:pass
     send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 1.2.1 WINTER EVENT 2027 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
    elif text in ('/help','❓ Yordam'):send(chat,'UZNEXT yordam: Mini App orqali sovg‘a yuboring, MC boshqaring, yangiliklarni o‘qing va vazifalarda qatnashing.')
