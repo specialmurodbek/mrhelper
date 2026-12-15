@@ -718,7 +718,16 @@ def puzzle_score():
    c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
    c.execute('UPDATE wallets SET coins=coins+1 WHERE user_id=?',(uid,))
    c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,1,'puzzle_reward','Puzzle yig‘ish bonusi',NOW()))
- return jsonify({'ok':True,'score':score,'reward':reward})
+  task_reward=0
+  if played>=2:
+   try:
+    c.execute('INSERT INTO puzzle_daily_bonus(user_id,day,created) VALUES(?,?,?)',(uid,day,NOW()))
+    c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+    c.execute('UPDATE wallets SET coins=coins+5 WHERE user_id=?',(uid,))
+    c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,5,'puzzle_daily_task','Kunlik 3 ta puzzle vazifasi',NOW()))
+    task_reward=5
+   except sqlite3.IntegrityError:pass
+ return jsonify({'ok':True,'score':score,'reward':reward,'daily_task_reward':task_reward})
 
 @app.post('/api/transfer')
 def transfer():
