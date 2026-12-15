@@ -1,4 +1,4 @@
-import os, json, hmac, hashlib, sqlite3, time, secrets, string
+import os, json, hmac, hashlib, sqlite3, time, secrets, string, base64
 from urllib.parse import parse_qsl, urlparse
 from flask import Flask, request, jsonify, send_from_directory
 import requests
@@ -673,27 +673,22 @@ def referral():
     c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,'Referral faollik bonusi','Do‘stingiz faolligi uchun yana 5 MC oldingiz!',NOW()))
   count=len(invitees)
   reward=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND kind IN ('referral','referral_activity')",(uid,)).fetchone()['n']
-  for friend in invitees: friend['avatar']=f"/api/avatar/{friend['id']}"
+  for friend in invitees:
+   friend['avatar']=''
+   try:
+    photos=tg('getUserProfilePhotos',{'user_id':friend['id'],'limit':1})
+    rows=(photos.get('result') or {}).get('photos') or []
+    if rows:
+     meta=tg('getFile',{'file_id':rows[0][-1]['file_id']})
+     path=(meta.get('result') or {}).get('file_path')
+     if path:
+      img=requests.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{path}',timeout=10)
+      if img.ok:
+       mime=img.headers.get('Content-Type','image/jpeg')
+       friend['avatar']='data:'+mime+';base64,'+base64.b64encode(img.content).decode('ascii')
+   except Exception:pass
  link=f'https://t.me/{BOT_USERNAME}?start=ref_{uid}' if BOT_USERNAME else ''
  return jsonify({'count':count,'reward':reward,'link':link,'bonus_per_friend':50,'activity_bonus':5,'friends':invitees})
-
-@app.get('/api/avatar/<int:friend_id>')
-def referral_avatar(friend_id):
- uid=int(request.telegram_user['id'])
- with db() as c: allowed=c.execute('SELECT 1 FROM referrals WHERE inviter_id=? AND invitee_id=?',(uid,friend_id)).fetchone()
- if not allowed:return '',404
- try:
-  photos=tg('getUserProfilePhotos',{'user_id':friend_id,'limit':1})
-  rows=(photos.get('result') or {}).get('photos') or []
-  if not rows:return '',404
-  meta=tg('getFile',{'file_id':rows[0][-1]['file_id']})
-  path=(meta.get('result') or {}).get('file_path')
-  if not path:return '',404
-  from flask import Response
-  img=requests.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{path}',timeout=12)
-  if not img.ok:return '',404
-  return Response(img.content,mimetype=img.headers.get('Content-Type','image/jpeg'),headers={'Cache-Control':'private, max-age=3600'})
- except Exception:return '',404
 @app.post('/api/daily-reward')
 def daily_reward():
  uid=int(request.telegram_user['id']);day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600));amount=5
