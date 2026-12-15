@@ -67,6 +67,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL,invitee_id INTEGER NOT NULL UNIQUE,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS referral_activity_bonus(invitee_id INTEGER PRIMARY KEY,inviter_id INTEGER NOT NULL,paid INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS puzzle_scores(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,score INTEGER NOT NULL,moves INTEGER NOT NULL,seconds INTEGER NOT NULL,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS daily_claims(user_id INTEGER NOT NULL,day TEXT NOT NULL,amount INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
+    CREATE TABLE IF NOT EXISTS puzzle_daily_bonus(user_id INTEGER NOT NULL,day TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
     CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL,theme_id TEXT NOT NULL,purchased INTEGER NOT NULL,PRIMARY KEY(user_id,theme_id));
     CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY,active_theme TEXT NOT NULL DEFAULT 'midnight',lang TEXT NOT NULL DEFAULT 'uz');
     CREATE TABLE IF NOT EXISTS gifts(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,price INTEGER NOT NULL,active INTEGER NOT NULL DEFAULT 1);
@@ -680,6 +682,17 @@ def referral_avatar(friend_id):
   if not img.ok:return '',404
   return Response(img.content,mimetype=img.headers.get('Content-Type','image/jpeg'),headers={'Cache-Control':'private, max-age=3600'})
  except Exception:return '',404
+@app.post('/api/daily-reward')
+def daily_reward():
+ uid=int(request.telegram_user['id']);day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600));amount=5
+ with db() as c:
+  try:c.execute('INSERT INTO daily_claims(user_id,day,amount,created) VALUES(?,?,?,?)',(uid,day,amount,NOW()))
+  except sqlite3.IntegrityError:return jsonify({'error':'Bugungi sovg‘ani allaqachon oldingiz.'}),409
+  c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+  c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(amount,uid))
+  c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,amount,'daily_gift','Kunlik sovg‘a',NOW()))
+ return jsonify({'ok':True,'reward':amount})
+
 @app.get('/api/puzzle')
 def puzzle_data():
  uid=int(request.telegram_user['id'])
