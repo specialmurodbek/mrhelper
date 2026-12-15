@@ -66,6 +66,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL,user_id INTEGER NOT NULL,created INTEGER NOT NULL,UNIQUE(code,user_id));
     CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL,invitee_id INTEGER NOT NULL UNIQUE,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS referral_activity_bonus(invitee_id INTEGER PRIMARY KEY,inviter_id INTEGER NOT NULL,paid INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS puzzle_scores(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,score INTEGER NOT NULL,moves INTEGER NOT NULL,seconds INTEGER NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL,theme_id TEXT NOT NULL,purchased INTEGER NOT NULL,PRIMARY KEY(user_id,theme_id));
     CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY,active_theme TEXT NOT NULL DEFAULT 'midnight',lang TEXT NOT NULL DEFAULT 'uz');
     CREATE TABLE IF NOT EXISTS gifts(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,price INTEGER NOT NULL,active INTEGER NOT NULL DEFAULT 1);
@@ -679,6 +680,33 @@ def referral_avatar(friend_id):
   if not img.ok:return '',404
   return Response(img.content,mimetype=img.headers.get('Content-Type','image/jpeg'),headers={'Cache-Control':'private, max-age=3600'})
  except Exception:return '',404
+@app.get('/api/puzzle')
+def puzzle_data():
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  today=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
+  mine=c.execute("SELECT COUNT(*) n,COALESCE(SUM(score),0) score FROM puzzle_scores WHERE user_id=? AND date(created,'unixepoch','+5 hours')=?",(uid,today)).fetchone()
+  daily=[dict(x) for x in c.execute("SELECT u.id,u.name,u.username,SUM(p.score) score,COUNT(p.id) puzzles FROM puzzle_scores p JOIN users u ON u.id=p.user_id WHERE date(p.created,'unixepoch','+5 hours')=? GROUP BY u.id ORDER BY score DESC LIMIT 10",(today,))]
+  season=[dict(x) for x in c.execute("SELECT u.id,u.name,u.username,SUM(p.score) score,COUNT(p.id) puzzles FROM puzzle_scores p JOIN users u ON u.id=p.user_id WHERE p.created>=? GROUP BY u.id ORDER BY score DESC LIMIT 10",(NOW()-30*86400,))]
+ return jsonify({'today':dict(mine),'daily':daily,'season':season})
+@app.post('/api/puzzle/score')
+def puzzle_score():
+ uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {}
+ try:
+  moves=max(1,min(500,int(d.get('moves',1))));seconds=max(1,min(3600,int(d.get('seconds',1))))
+ except (TypeError,ValueError):return jsonify({'error':'Puzzle natijalari noto‘g‘ri'}),400
+ score=max(10,1000-moves*5-seconds*2)
+ with db() as c:
+  day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
+  played=c.execute("SELECT COUNT(*) n FROM puzzle_scores WHERE user_id=? AND date(created,'unixepoch','+5 hours')=?",(uid,day)).fetchone()['n']
+  reward=1 if played<10 else 0
+  c.execute('INSERT INTO puzzle_scores(user_id,score,moves,seconds,created) VALUES(?,?,?,?,?)',(uid,score,moves,seconds,NOW()))
+  if reward:
+   c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+   c.execute('UPDATE wallets SET coins=coins+1 WHERE user_id=?',(uid,))
+   c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,1,'puzzle_reward','Puzzle yig‘ish bonusi',NOW()))
+ return jsonify({'ok':True,'score':score,'reward':reward})
+
 @app.post('/api/transfer')
 def transfer():
  uid=int(request.telegram_user['id']);d=request.get_json(silent=True) or {};username=str(d.get('username','')).strip().lstrip('@')
