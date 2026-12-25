@@ -69,6 +69,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS referral_avatar_cache(user_id INTEGER PRIMARY KEY,avatar TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS puzzle_scores(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,score INTEGER NOT NULL,moves INTEGER NOT NULL,seconds INTEGER NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS daily_claims(user_id INTEGER NOT NULL,day TEXT NOT NULL,amount INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
+    CREATE TABLE IF NOT EXISTS daily_quiz_attempts(user_id INTEGER NOT NULL,day TEXT NOT NULL,score INTEGER NOT NULL,reward INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
     CREATE TABLE IF NOT EXISTS puzzle_daily_bonus(user_id INTEGER NOT NULL,day TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
     CREATE TABLE IF NOT EXISTS user_themes(user_id INTEGER NOT NULL,theme_id TEXT NOT NULL,purchased INTEGER NOT NULL,PRIMARY KEY(user_id,theme_id));
     CREATE TABLE IF NOT EXISTS user_settings(user_id INTEGER PRIMARY KEY,active_theme TEXT NOT NULL DEFAULT 'midnight',lang TEXT NOT NULL DEFAULT 'uz');
@@ -715,6 +716,48 @@ def daily_reward():
   c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(amount,uid))
   c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,amount,'daily_gift','Kunlik sovg‘a',NOW()))
  return jsonify({'ok':True,'reward':amount})
+
+QUIZ_BANK=[
+ {'q':'“Improve” so‘zining ma’nosi qaysi?','o':['Yaxshilamoq','Unutmoq','Kutmoq','Yugurmoq'],'a':0},
+ {'q':'Yer Quyosh atrofini taxminan qancha vaqtda aylanadi?','o':['24 soat','30 kun','365 kun','7 kun'],'a':2},
+ {'q':'“Borrow” nimani anglatadi?','o':['Sotmoq','Qarzga olmoq','Yasamoq','Yubormoq'],'a':1},
+ {'q':'Eng katta okean qaysi?','o':['Atlantika','Hind','Shimoliy Muz','Tinch'],'a':3},
+ {'q':'3, 6, 12, 24, ... keyingi son?','o':['30','36','48','42'],'a':2},
+ {'q':'“Journey” so‘zining ma’nosi?','o':['Sayohat','Do‘stlik','Maktab','Savol'],'a':0},
+ {'q':'Suvning kimyoviy formulasi qaysi?','o':['CO2','H2O','O2','NaCl'],'a':1},
+ {'q':'Bir soatda necha daqiqa bor?','o':['30','45','60','90'],'a':2},
+ {'q':'“Careful” so‘zining ma’nosi?','o':['Ehtiyotkor','Tezkor','Charchagan','Xursand'],'a':0},
+ {'q':'O‘simliklar fotosintezda asosan nimani yutadi?','o':['Kislorod','Azot','Karbonat angidrid','Vodorod'],'a':2}
+]
+def daily_quiz_questions(day):
+ seed=int(day.replace('-',''))%len(QUIZ_BANK)
+ return [{'id':str((seed+i)%len(QUIZ_BANK)),'question':QUIZ_BANK[(seed+i)%len(QUIZ_BANK)]['q'],'options':QUIZ_BANK[(seed+i)%len(QUIZ_BANK)]['o']} for i in range(5)]
+
+@app.get('/api/quiz/today')
+def quiz_today():
+ uid=int(request.telegram_user['id']);day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600))
+ with db() as c:attempt=c.execute('SELECT score,reward FROM daily_quiz_attempts WHERE user_id=? AND day=?',(uid,day)).fetchone()
+ return jsonify({'day':day,'questions':daily_quiz_questions(day),'completed':bool(attempt),'score':attempt['score'] if attempt else 0,'reward':attempt['reward'] if attempt else 0})
+
+@app.post('/api/quiz/submit')
+def quiz_submit():
+ uid=int(request.telegram_user['id']);day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600));d=request.get_json(silent=True) or {};answers=d.get('answers') or {}
+ if not isinstance(answers,dict):return jsonify({'error':'Javoblar formati noto‘g‘ri'}),400
+ questions=daily_quiz_questions(day);score=0
+ for q in questions:
+  try:choice=int(answers.get(q['id'],-1))
+  except (TypeError,ValueError):choice=-1
+  if choice==QUIZ_BANK[int(q['id'])]['a']:score+=1
+ reward=3 if score>=3 else 0
+ with db() as c:
+  old=c.execute('SELECT score,reward FROM daily_quiz_attempts WHERE user_id=? AND day=?',(uid,day)).fetchone()
+  if old:return jsonify({'ok':True,'already_completed':True,'score':old['score'],'reward':old['reward']})
+  c.execute('INSERT INTO daily_quiz_attempts(user_id,day,score,reward,created) VALUES(?,?,?,?,?)',(uid,day,score,reward,NOW()))
+  if reward:
+   c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(uid,))
+   c.execute('UPDATE wallets SET coins=coins+? WHERE user_id=?',(reward,uid))
+   c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,reward,'daily_quiz','Kunlik bilim testi mukofoti',NOW()))
+ return jsonify({'ok':True,'score':score,'total':len(questions),'reward':reward})
 
 @app.get('/api/puzzle')
 def puzzle_data():
