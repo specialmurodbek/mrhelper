@@ -66,6 +66,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS promo_redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL,user_id INTEGER NOT NULL,created INTEGER NOT NULL,UNIQUE(code,user_id));
     CREATE TABLE IF NOT EXISTS referrals(inviter_id INTEGER NOT NULL,invitee_id INTEGER NOT NULL UNIQUE,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS referral_activity_bonus(invitee_id INTEGER PRIMARY KEY,inviter_id INTEGER NOT NULL,paid INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS referral_avatar_cache(user_id INTEGER PRIMARY KEY,avatar TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS puzzle_scores(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,score INTEGER NOT NULL,moves INTEGER NOT NULL,seconds INTEGER NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS daily_claims(user_id INTEGER NOT NULL,day TEXT NOT NULL,amount INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
     CREATE TABLE IF NOT EXISTS puzzle_daily_bonus(user_id INTEGER NOT NULL,day TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(user_id,day));
@@ -509,7 +510,10 @@ def add_finance():
 
 @app.get('/api/gifts')
 def gifts():
- with db() as c:rows=[dict(x) for x in c.execute('SELECT id,name,price FROM gifts WHERE active=1 ORDER BY id')]
+ with db() as c:
+  if c.execute('SELECT COUNT(*) n FROM gifts WHERE active=1').fetchone()['n']==0:
+   c.executemany('INSERT INTO gifts(name,price,active) VALUES(?,?,1)',GIFT_NAMES)
+  rows=[dict(x) for x in c.execute('SELECT id,name,price FROM gifts WHERE active=1 ORDER BY id')]
  return jsonify({'gifts':rows})
 @app.post('/api/gifts/send')
 def gift_send():
@@ -674,21 +678,33 @@ def referral():
   count=len(invitees)
   reward=c.execute("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE user_id=? AND kind IN ('referral','referral_activity')",(uid,)).fetchone()['n']
   for friend in invitees:
-   friend['avatar']=''
-   try:
-    photos=tg('getUserProfilePhotos',{'user_id':friend['id'],'limit':1})
-    rows=(photos.get('result') or {}).get('photos') or []
-    if rows:
-     meta=tg('getFile',{'file_id':rows[0][-1]['file_id']})
-     path=(meta.get('result') or {}).get('file_path')
-     if path:
-      img=requests.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{path}',timeout=10)
-      if img.ok:
-       mime=img.headers.get('Content-Type','image/jpeg')
-       friend['avatar']='data:'+mime+';base64,'+base64.b64encode(img.content).decode('ascii')
-   except Exception:pass
+   friend['avatar_url']=f"/api/referral/avatar/{friend['id']}"
  link=f'https://t.me/{BOT_USERNAME}?start=ref_{uid}' if BOT_USERNAME else ''
  return jsonify({'count':count,'reward':reward,'link':link,'bonus_per_friend':50,'activity_bonus':5,'friends':invitees})
+
+@app.get('/api/referral/avatar/<int:friend_id>')
+def referral_avatar(friend_id):
+ uid=int(request.telegram_user['id'])
+ with db() as c:
+  allowed=c.execute('SELECT 1 FROM referrals WHERE inviter_id=? AND invitee_id=?',(uid,friend_id)).fetchone()
+  if not allowed:return jsonify({'error':'Ruxsat yo‘q'}),403
+  cached=c.execute('SELECT avatar FROM referral_avatar_cache WHERE user_id=?',(friend_id,)).fetchone()
+  if cached:return jsonify({'avatar':cached['avatar']})
+ if not BOT_TOKEN:return jsonify({'avatar':''})
+ try:
+  p=requests.post(f'{API}/getUserProfilePhotos',json={'user_id':friend_id,'limit':1},timeout=4).json()
+  photos=(p.get('result') or {}).get('photos') or []
+  if not photos:return jsonify({'avatar':''})
+  meta=requests.post(f'{API}/getFile',json={'file_id':photos[0][-1]['file_id']},timeout=4).json()
+  path=(meta.get('result') or {}).get('file_path')
+  if not path:return jsonify({'avatar':''})
+  img=requests.get(f'https://api.telegram.org/file/bot{BOT_TOKEN}/{path}',timeout=4)
+  if not img.ok:return jsonify({'avatar':''})
+  avatar='data:'+img.headers.get('Content-Type','image/jpeg')+';base64,'+base64.b64encode(img.content).decode('ascii')
+  with db() as c:c.execute('INSERT OR REPLACE INTO referral_avatar_cache(user_id,avatar,updated) VALUES(?,?,?)',(friend_id,avatar,NOW()))
+  return jsonify({'avatar':avatar})
+ except Exception:return jsonify({'avatar':''})
+
 @app.post('/api/daily-reward')
 def daily_reward():
  uid=int(request.telegram_user['id']);day=time.strftime('%Y-%m-%d',time.gmtime(NOW()+5*3600));amount=5
@@ -858,8 +874,13 @@ def webhook():
        with db() as c:
         c.execute('INSERT OR IGNORE INTO referrals(inviter_id,invitee_id,created) VALUES(?,?,?)',(inviter,uid,NOW()))
         if c.execute('SELECT changes()').fetchone()[0]:
-         c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,));c.execute('UPDATE wallets SET coins=coins+50 WHERE user_id=?',(inviter,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,50,'referral','Do‘st taklif qilgani uchun bonus',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral bonusi','Yangi do‘stingiz uchun 50 MC oldingiz!',NOW()))
-         c.execute('UPDATE wallets SET coins=coins+10 WHERE user_id=?',(uid,));c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,10,'referral_welcome','Referral orqali kirish bonusi',NOW()));c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,'Xush kelibsiz!','Do‘stingiz havolasi orqali kirganingiz uchun 10 MC oldingiz.',NOW()))
+         c.execute('INSERT OR IGNORE INTO wallets(user_id,coins) VALUES(?,0)',(inviter,))
+         c.execute('UPDATE wallets SET coins=coins+50 WHERE user_id=?',(inviter,))
+         c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(inviter,50,'referral','Do‘st taklif qilgani uchun 50 MC',NOW()))
+         c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(inviter,'Referral bonusi','Yangi do‘stingiz uchun 50 MC oldingiz!',NOW()))
+         c.execute('UPDATE wallets SET coins=coins+10 WHERE user_id=?',(uid,))
+         c.execute('INSERT INTO transactions(user_id,amount,kind,description,created) VALUES(?,?,?,?,?)',(uid,10,'referral_welcome','Referral orqali kirish bonusi',NOW()))
+         c.execute('INSERT INTO notifications(user_id,title,body,created) VALUES(?,?,?,?)',(uid,'Xush kelibsiz!','Do‘stingiz havolasi orqali kirganingiz uchun 10 MC oldingiz.',NOW()))
      except ValueError:pass
     send(chat,f"Assalomu alaykum, {name}! 💜\n\nUZNEXT 2.0 WINTER EVENT 2027 — sovg‘alar, do‘stlar, MC hamyon, yangiliklar va foydali imkoniyatlar bir joyda.\n\nTilni tanlang va boshlang!",main_keyboard())
    elif text in ('/help','❓ Yordam'):send(chat,'UZNEXT yordam: Mini App orqali sovg‘a yuboring, MC boshqaring, yangiliklarni o‘qing va vazifalarda qatnashing.')
